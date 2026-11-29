@@ -35,40 +35,60 @@ import com.example.farmapp.buyers.ui.theme.SuccessSurface
 import com.example.farmapp.buyers.ui.theme.TextSecondary
 import com.example.farmapp.checkout.DeliverySelection
 import com.example.farmapp.checkout.CheckoutQuoteRequest
+import com.example.farmapp.checkout.toQuoteRequest
 import com.example.farmapp.orders.OrderPrimaryButton
 import com.example.farmapp.orders.OrderSection
 import com.example.farmapp.orders.OrderStatusBadge
 
-private fun validFarmerPickup(selection: DeliverySelection?): Boolean = when (selection) {
+private fun validFarmerDelivery(selection: DeliverySelection?): Boolean = when (selection) {
+    is DeliverySelection.Door -> selection.addressId > 0
     is DeliverySelection.Station -> selection.pickupStationId > 0
-    is DeliverySelection.TypedPickup, is DeliverySelection.Door, null -> false
+    is DeliverySelection.TypedPickup, null -> false
 }
-private fun validFarmerPickup(request: CheckoutQuoteRequest): Boolean =
-    request.deliveryMethod == "PICKUP_STATION" && request.pickupStationId != null &&
-        request.pickupStationId > 0 && request.addressId == null && request.pickupLocation == null
+private fun validFarmerDelivery(request: CheckoutQuoteRequest): Boolean = when (request.deliveryMethod) {
+    "DOOR_DELIVERY" -> request.addressId != null && request.addressId > 0 &&
+        request.pickupStationId == null && request.pickupLocation == null
+    "PICKUP_STATION" -> request.pickupStationId != null && request.pickupStationId > 0 &&
+        request.addressId == null && request.pickupLocation == null
+    else -> false
+}
 
 @Composable internal fun FarmerTransactionPanel(controller: FarmerTransactionController,
     items: Map<Long, Int>, selection: DeliverySelection?, autoStart: Boolean = false) {
     val state by controller.state.collectAsStateWithLifecycle()
-    var phone by remember(controller) { mutableStateOf(controller.state.value.record?.phoneNumber.orEmpty()) }
+    var phone by remember(controller, state.record?.key) { mutableStateOf(state.record?.phoneNumber.orEmpty()) }
     var confirmPayment by remember { mutableStateOf(false) }
-    LaunchedEffect(controller) { if (controller.enabled && controller.state.value.record != null) controller.recover() }
+    val saved = state.record
+    val basketMatches = saved?.items == items
+    val deliveryMatches = selection == null || saved?.delivery == selection.toQuoteRequest()
+    val recordMatchesCurrentCheckout = basketMatches && deliveryMatches
+    var autoStartConsumed by remember { mutableStateOf(false) }
+    var visitTransactionKey by remember { mutableStateOf<String?>(null) }
     // When arriving from the basket with items, auto-start a fresh quote if the previous transaction is done.
     // Key on record.phase so it fires when the phase transitions to CONFIRMED (e.g. after recover()).
     val recordPhase = state.record?.phase
-    LaunchedEffect(autoStart, selection, items, recordPhase) {
-        if (autoStart && controller.enabled && validFarmerPickup(selection) && items.isNotEmpty()) {
-            if (recordPhase == null || recordPhase == "CONFIRMED") {
-                selection?.let { controller.prepare(items, it) }
+    LaunchedEffect(autoStart, selection, items, recordPhase, state.busy) {
+        if (autoStart && controller.enabled && !state.busy && validFarmerDelivery(selection) && items.isNotEmpty()) {
+            val savedRecord = controller.state.value.record
+            val basketChanged = savedRecord != null && savedRecord.items != items
+            val deliveryChanged = recordPhase == "QUOTE_READY" && savedRecord?.delivery != selection?.toQuoteRequest()
+            val newVisit = !autoStartConsumed
+            if (newVisit || recordPhase == null || basketChanged || deliveryChanged) {
+                val key = java.util.UUID.randomUUID().toString()
+                visitTransactionKey = key
+                autoStartConsumed = true
+                selection?.let { controller.prepare(items, it, key) }
             }
         }
     }
-    val record = state.record
+    val record = state.record?.takeIf {
+        recordMatchesCurrentCheckout && (!autoStart || visitTransactionKey != null && it.key == visitTransactionKey)
+    }
     // When autoStart is active (arrived from basket), hide the previous CONFIRMED transaction
     // so the user sees the fresh-start UI instead of the old "Payment confirmed" banner.
     val showFresh = autoStart && record?.phase == "CONFIRMED"
     Column(Modifier.fillMaxWidth().background(NeutralBackground).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        state.notice?.let {
+        state.notice?.takeIf { !autoStart || state.record?.key == visitTransactionKey }?.let {
             Surface(shape = RoundedCornerShape(12.dp), color = if (state.busy) AmberSurface else DangerSurface, modifier = Modifier.fillMaxWidth()) {
                 Text(it, Modifier.padding(14.dp), style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
             }
@@ -77,9 +97,9 @@ private fun validFarmerPickup(request: CheckoutQuoteRequest): Boolean =
         if (record == null || showFresh) {
             // ── Get delivery quote ───────────────────────────────────────
             OrderSection("Get delivery quote") {
-                Text("Select an available pickup station before requesting a quote. You can review the total before paying.", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+                Text("Choose a saved delivery address or an available pickup station. You can review the total before paying.", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
                 OrderPrimaryButton("Get delivery quote", { selection?.let { controller.prepare(items, it) } },
-                    controller.enabled && validFarmerPickup(selection) && items.isNotEmpty())
+                    controller.enabled && !state.busy && validFarmerDelivery(selection) && items.isNotEmpty())
             }
         } else {
             // ── Quote summary card ───────────────────────────────────────
@@ -107,7 +127,9 @@ private fun validFarmerPickup(request: CheckoutQuoteRequest): Boolean =
             val statusCard = when (record.phase) {
                 "QUOTE_READY" -> FarmerStatusCard(AmberSurface, AmberIcon, Icons.Default.PhoneAndroid, "Ready to pay", "Review the quote above. The purchase order will be created only after M-Pesa confirms payment.")
                 "ORDER_PENDING" -> FarmerStatusCard(AmberSurface, AmberIcon, Icons.Default.Refresh, "Checking checkout…", "Waiting for the backend payment result. No order exists yet.", spinner = true)
-                "PAYMENT_PENDING" -> FarmerStatusCard(AmberSurface, AmberIcon, Icons.Default.PhoneAndroid, "Awaiting M-Pesa confirmation", "Enter your PIN on your phone. Your order will appear after payment succeeds.", spinner = true)
+                "PAYMENT_PENDING" -> if (record.paymentId != null)
+                    FarmerStatusCard(AmberSurface, AmberIcon, Icons.Default.PhoneAndroid, "Awaiting M-Pesa confirmation", "Enter your PIN on your phone. Your order will appear after payment succeeds.", spinner = true)
+                else FarmerStatusCard(AmberSurface, AmberIcon, Icons.Default.Refresh, "Checking checkout request", "No payment ID was received. No payment prompt was retried; check My purchases for an order before continuing.")
                 "PAYMENT_FAILED" -> FarmerStatusCard(DangerSurface, ErrorRed, Icons.Default.Cancel, "Payment was unsuccessful", "No purchase order was created. Request a fresh quote to try again.")
                 "PAYMENT_CANCELLED" -> FarmerStatusCard(CancelledSurface, CancelledText, Icons.Default.Cancel, "Payment cancelled", "No purchase order was created. Request a fresh quote to try again.")
                 "CONFIRMED" -> FarmerStatusCard(SuccessSurface, com.example.farmapp.buyers.ui.theme.Green600, Icons.Default.CheckCircle, "Payment confirmed", "Your purchase has been paid. Purchase order #${record.orderId}.")
@@ -119,7 +141,7 @@ private fun validFarmerPickup(request: CheckoutQuoteRequest): Boolean =
 
             // ── Phase-specific controls ──────────────────────────────────
             when (record.phase) {
-                "PAYMENT_PENDING" -> OrderPrimaryButton("Check payment status", controller::recover,
+                "PAYMENT_PENDING" -> OrderPrimaryButton(if (record.paymentId != null) "Check payment status" else "Check existing purchases", controller::recover,
                     controller.enabled && !state.busy)
                 "QUOTE_READY" -> {
                     OrderSection("M-Pesa payment") {
@@ -132,7 +154,7 @@ private fun validFarmerPickup(request: CheckoutQuoteRequest): Boolean =
                         if (phone.isNotBlank() && runCatching { com.example.farmapp.payments.mpesaPhone(phone) }.isFailure)
                             Text("Enter a valid Kenyan mobile number.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                         OrderPrimaryButton("Pay with M-Pesa", { confirmPayment = true },
-                            controller.enabled && !state.busy && validFarmerPickup(record.delivery) && runCatching { com.example.farmapp.payments.mpesaPhone(phone) }.isSuccess)
+                            controller.enabled && !state.busy && validFarmerDelivery(record.delivery) && runCatching { com.example.farmapp.payments.mpesaPhone(phone) }.isSuccess)
                         TextButton(onClick = controller::refreshQuote, enabled = !state.busy, modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("Request a new quote") }
                     }
                 }
@@ -173,7 +195,7 @@ private fun validFarmerPickup(request: CheckoutQuoteRequest): Boolean =
                     } else {
                         OrderPrimaryButton("Start another purchase", {
                             selection?.let { sel -> controller.prepare(items, sel) }
-                        }, validFarmerPickup(selection) && items.isNotEmpty())
+                        }, validFarmerDelivery(selection) && items.isNotEmpty())
                     }
                 }
             }

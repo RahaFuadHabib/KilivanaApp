@@ -20,6 +20,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
@@ -39,6 +40,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.farmapp.data.model.canonical.CanonicalCategoryDto
 import com.example.farmapp.data.model.canonical.CanonicalProductStatus
+import com.example.farmapp.finance.SellerWalletContent
+import com.example.farmapp.finance.WalletSellerRole
 import com.example.farmapp.network.SessionSnapshot
 import com.example.farmapp.ui.screens.ProductImage
 import com.example.farmapp.ui.theme.*
@@ -83,6 +86,7 @@ private fun SupplierScreenContent(state: SupplierUiState, name: String, onLogout
     acknowledge: () -> Unit, modifier: Modifier, gallery: ((Long, GalleryAction) -> Unit)?, loadOrders: (Boolean) -> Unit) {
     val compactNavigation = LocalDensity.current.fontScale > 1.2f
     var tab by rememberSaveable { mutableStateOf(SupplierTab.DASHBOARD) }
+    var walletOpen by rememberSaveable(state.generation) { mutableStateOf(false) }
     var creating by rememberSaveable(state.generation) { mutableStateOf(false) }
     var draftPhoto by remember(state.generation) { mutableStateOf<SupplierPhoto?>(null) }
     var profileEditor by remember { mutableStateOf(false) }
@@ -125,21 +129,21 @@ private fun SupplierScreenContent(state: SupplierUiState, name: String, onLogout
     }
     val back: () -> Unit = { requestLeave("back") }
     val startCreate: () -> Unit = { baseline = SupplyDraft(); draft = baseline; draftPhoto = null; creating = true }
-    BackHandler(creating || inDetails) { back() }
+    BackHandler(walletOpen || creating || inDetails) { if (walletOpen) walletOpen = false else back() }
     Scaffold(modifier.fillMaxSize(), topBar = {
         TopAppBar(title = { Column {
-            Text(if (creating) "New supply" else if (inDetails) "Supply details" else "Kilivana", fontWeight = FontWeight.Bold,
+            Text(if (walletOpen) "Wallet" else if (creating) "New supply" else if (inDetails) "Supply details" else "Kilivana", fontWeight = FontWeight.Bold,
                 style = if (compactNavigation) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text("Supplier", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium, maxLines = 1)
-        } }, navigationIcon = { if (creating || inDetails) IconButton(onClick = back, enabled = !state.submitting) {
-            Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back to supplies")
+        } }, navigationIcon = { if (walletOpen || creating || inDetails) IconButton(onClick = { if (walletOpen) walletOpen = false else back() }, enabled = !state.submitting) {
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, if (walletOpen) "Back to profile" else "Back to supplies")
         } }, actions = {
             IconButton(onClick = toggleTheme) { Icon(if (dark) Icons.Default.WbSunny else Icons.Default.Bedtime, "Toggle color theme") }
             IconButton(onClick = { requestLeave("logout") }, enabled = !signingOut && !state.submitting) { Icon(Icons.AutoMirrored.Filled.ExitToApp, "Sign out") }
         })
     }, bottomBar = { if (!creating && !inDetails) NavigationBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp) {
-        SupplierTab.entries.forEach { destination -> NavigationBarItem(tab == destination, { tab = destination },
+        SupplierTab.entries.forEach { destination -> NavigationBarItem(tab == destination, { walletOpen = false; tab = destination },
             icon = { Icon(when (destination) { SupplierTab.DASHBOARD -> Icons.Default.Dashboard
                 SupplierTab.SUPPLIES -> Icons.Default.Inventory2; SupplierTab.ORDERS -> Icons.Default.ShoppingBag
                 SupplierTab.PROFILE -> Icons.Default.Person }, destination.title) },
@@ -251,7 +255,24 @@ private fun SupplierScreenContent(state: SupplierUiState, name: String, onLogout
                     supplierOrders(state, loadOrders)
                 }
                 SupplierTab.PROFILE -> {
+                    if (walletOpen) {
+                        item { SellerWalletContent(WalletSellerRole.SUPPLIER, onBack = { walletOpen = false }) }
+                    } else {
                     item { Text("Supplier profile", style = MaterialTheme.typography.headlineSmall) }
+                    item {
+                        OutlinedCard(onClick = { walletOpen = true }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
+                            Row(Modifier.fillMaxWidth().padding(18.dp), verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                                Icon(Icons.Default.AccountBalanceWallet, null, tint = MaterialTheme.colorScheme.primary)
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text("Wallet", style = MaterialTheme.typography.titleMedium)
+                                    Text("View earnings, pending balance and payouts", style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                Icon(Icons.Default.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
                     item { TextButton(onClick = { profileEditor = true }, enabled = !state.submitting) { Text("Edit profile") } }
                     if (state.profileLoading) item { SupplierLoading("Loading your business profile") }
                     state.profileError?.let { item { SupplierError(it, refresh) } }
@@ -275,6 +296,7 @@ private fun SupplierScreenContent(state: SupplierUiState, name: String, onLogout
                         }
                     } } }
                     item { com.example.farmapp.profile.AboutKilivana() }
+                    }
                 }
             }
         }

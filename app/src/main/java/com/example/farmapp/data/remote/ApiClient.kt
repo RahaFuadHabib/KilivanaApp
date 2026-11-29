@@ -94,6 +94,9 @@ object ApiClient {
     val driverApi: com.example.farmapp.tracking.DriverApi by lazy {
         retrofit(authenticatedClient).create(com.example.farmapp.tracking.DriverApi::class.java)
     }
+    internal val sellerWalletApi: com.example.farmapp.finance.SellerWalletApi by lazy {
+        retrofit(authenticatedClient).create(com.example.farmapp.finance.SellerWalletApi::class.java)
+    }
 
     /** Image transport attaches credentials only to same-origin image delivery routes. */
     fun imageUrl(url: String): HttpUrl {

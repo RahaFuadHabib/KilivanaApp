@@ -271,11 +271,9 @@ internal class CheckoutController<CartData,CreatedOrderId,OrderData>(
         }
     }
 
-    /** Explicit new purchase only after the previous owned order is paid/refunded/cancelled. No server mutation. */
+    /** Start a separate checkout while leaving the earlier owned order in Orders. No server mutation. */
     fun startNewBasket()=launch {
         check(journal.phase=="ORDER_VERIFIED" && journal.orderId!=null)
-        val row=contract.validateOrder(data(performRequest(CheckoutOperation.READ_ORDERS){repository.readOrder(journal.orderId!!)},"Check previous order"),current().auth!!.userId.toLong())
-        check(contract.orderId(row)==journal.orderId && contract.isFinished(row)){"Finish or resolve your existing order before starting another checkout."}
         save(CheckoutJournal())
         mutable.value=CheckoutState<OrderData>(busy=true,notice="Ready for a new checkout. Review your cart before uploading it.")
     }
@@ -335,5 +333,5 @@ internal class CheckoutController<CartData,CreatedOrderId,OrderData>(
             mutable.update{it.copy(uncertain=journal.phase !in setOf("NONE","QUOTE_READY"),notice="Cart status refreshed. An uncertain upload cannot be retried without authoritative item reconciliation.")}
         }
     }
-    companion object {private val safeMessages=setOf("The created order does not match your intended products and quantities. Do not pay; contact support.","The order amount differs from the reviewed quote. Do not pay; refresh Orders.","The order delivery location differs from your selection. Do not pay; contact support.","Order line amounts could not be verified. Do not pay; contact support.","The server subtotal differs from your selected items. Refresh product prices and reconcile your server cart before creating an order.","An earlier checkout is unresolved. Check status instead of submitting again.","A different cart checkout is already in progress.","Sign in again to continue checkout.","Finish or resolve your existing order before starting another checkout.")}
+    companion object {private val safeMessages=setOf("The created order does not match your intended products and quantities. Do not pay; contact support.","The order amount differs from the reviewed quote. Do not pay; refresh Orders.","The order delivery location differs from your selection. Do not pay; contact support.","Order line amounts could not be verified. Do not pay; contact support.","The server subtotal differs from your selected items. Refresh product prices and reconcile your server cart before creating an order.","An earlier checkout is unresolved. Check status instead of submitting again.","A different cart checkout is already in progress.","Sign in again to continue checkout.")}
 }

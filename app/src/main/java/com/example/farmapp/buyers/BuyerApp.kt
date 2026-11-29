@@ -91,13 +91,15 @@ import kotlinx.coroutines.launch
     DisposableEffect(session.generation){onDispose{BrianUiPresence.leave()}}
     LaunchedEffect(checkoutState.order?.id, checkoutState.paymentId, checkoutState.justCreated, checkoutState.busy){
         if(checkoutState.justCreated && !checkoutState.busy){
-            checkoutModel.controller.consumeJustCreated()
+            val orderId = checkoutState.order?.id
+            val paymentId = checkoutState.paymentId
             model.shopping.clearCart()
-            if(checkoutState.order!=null){
-                ordersModel.refresh();go("payment/${checkoutState.order!!.id}")
-            } else if(checkoutState.paymentId!=null){
-                go("async-payment/${checkoutState.paymentId}")
+            if(orderId!=null){
+                ordersModel.refresh();go("payment/$orderId")
+            } else if(paymentId!=null){
+                go("async-payment/$paymentId")
             }
+            checkoutModel.controller.consumeJustCreated()
         }
     }
     var previousOrderId by remember { mutableStateOf<Long?>(null) }
@@ -186,7 +188,7 @@ import kotlinx.coroutines.launch
                             Text("Your order has been created and verified.",Modifier.padding(16.dp))
                             Button(onClick={go("payment/${checkoutState.order!!.id}")},enabled=!checkoutState.busy,modifier=Modifier.fillMaxWidth()){Text("Continue to payment review")}
                             TextButton(onClick={go("orders")}){Text("View orders")}
-                            TextButton(onClick=checkoutModel.controller::startNewBasket,enabled=!checkoutState.busy){Text("Start another checkout after this order is finished")}
+                            TextButton(onClick=checkoutModel.controller::startNewBasket,enabled=!checkoutState.busy){Text("Start another checkout")}
                             checkoutState.notice?.let{Text(it,Modifier.padding(16.dp))}
                         } else CheckoutScreen(items,addresses.rows.map(::brianAddress),addresses.busy,addresses.error,quote,{},
                             requestQuote={requestPreparation(it)},manageAddresses={go("addresses")},

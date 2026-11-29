@@ -30,5 +30,16 @@ internal class FarmerTransactionPreferences(context: Context, user: String) : Fa
         version++
         Unit
     }
+    override fun archive(record: FarmerTransactionRecord) = synchronized(lock) {
+        val archived = prefs.getString("archived-records", null)?.let { raw ->
+            val array = com.google.gson.JsonParser.parseString(raw).asJsonArray
+            array.map { CanonicalJson.gson.fromJson(it, FarmerTransactionRecord::class.java) }.toMutableList()
+        } ?: mutableListOf()
+        if (archived.none { it.key == record.key }) archived += record
+        val retained = archived.takeLast(20)
+        val json = CanonicalJson.gson.toJsonTree(retained).asJsonArray.toString()
+        check(prefs.edit().putString("archived-records", json).commit())
+        Unit
+    }
     private companion object { val lock = Any() }
 }

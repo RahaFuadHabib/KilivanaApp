@@ -36,6 +36,7 @@ internal data class FarmerTransactionRecord(val key: String,
 internal interface FarmerTransactionStore {
     fun read(): FarmerTransactionRecord?
     fun write(record: FarmerTransactionRecord)
+    fun archive(record: FarmerTransactionRecord) {}
 }
 internal data class FarmerTransactionState(val busy: Boolean = false, val record: FarmerTransactionRecord? = null,
     val order: BuyerOrderDto? = null, val payment: PaymentDto? = null, val notice: String? = null)
@@ -52,19 +53,23 @@ internal class FarmerTransactionController(private val api: FarmerTransactionApi
     private var polling: Job? = null
     private val sessionGuard = CheckoutSessionGuard(sessions, expected, FarmerPurchaserPolicy)
     private class ClientValidation(message: String) : Exception(message)
-    private fun requirePickup(selection: DeliverySelection) {
+    private fun requireDelivery(selection: DeliverySelection) {
         when (selection) {
+            is DeliverySelection.Door -> check(selection.addressId > 0)
             is DeliverySelection.Station -> check(selection.pickupStationId > 0)
-            is DeliverySelection.TypedPickup, is DeliverySelection.Door ->
-                throw ClientValidation("Select an available pickup station before requesting a quote or creating an order.")
+            is DeliverySelection.TypedPickup ->
+                throw ClientValidation("Select a saved delivery address or an available pickup station before requesting a quote or creating an order.")
         }
     }
-    private fun requirePickup(request: CheckoutQuoteRequest) {
-        if (request.deliveryMethod != "PICKUP_STATION" || request.addressId != null ||
-            request.pickupStationId == null || request.pickupLocation != null) {
-            throw ClientValidation("Select an available pickup station before requesting a quote or creating an order.")
+    private fun requireDelivery(request: CheckoutQuoteRequest) {
+        val validDoor = request.deliveryMethod == "DOOR_DELIVERY" && request.addressId != null &&
+            request.addressId > 0 && request.pickupStationId == null && request.pickupLocation == null
+        val validStation = request.deliveryMethod == "PICKUP_STATION" && request.addressId == null &&
+            request.pickupStationId != null && request.pickupLocation == null
+        if (!validDoor && !validStation) {
+            throw ClientValidation("Select a saved delivery address or an available pickup station before requesting a quote or creating an order.")
         }
-        check(request.pickupStationId > 0)
+        request.pickupStationId?.let { check(it > 0) }
     }
     init {
         try { mutable.value = FarmerTransactionState(record = disk.read()) }
@@ -112,16 +117,20 @@ internal class FarmerTransactionController(private val api: FarmerTransactionApi
             finally { mutable.update { it.copy(busy = false) } }
         }
     }
-    fun prepare(items: Map<Long, Int>, delivery: DeliverySelection) = run {
-        check(state.value.record == null || state.value.record?.phase in setOf("CONFIRMED", "PAYMENT_FAILED", "PAYMENT_CANCELLED")) { "Recover saved checkout first" }
+    fun prepare(items: Map<Long, Int>, delivery: DeliverySelection, transactionKey: String = UUID.randomUUID().toString()) = run {
         require(items.isNotEmpty() && items.size <= 100 && items.all { it.key > 0 && it.value > 0 })
-        requirePickup(delivery)
-        save(FarmerTransactionRecord(UUID.randomUUID().toString(), items.toSortedMap(), delivery.toQuoteRequest()))
+        requireDelivery(delivery)
+        polling?.cancel()
+        polling = null
+        val previous = state.value.record
+        val newItems = items.toSortedMap()
+        if (previous != null) disk.archive(previous)
+        save(FarmerTransactionRecord(transactionKey, newItems, delivery.toQuoteRequest()))
         prepareSaved()
     }
     private suspend fun prepareSaved() {
         val record = state.value.record!!
-        requirePickup(record.delivery)
+        requireDelivery(record.delivery)
         val cartId = if (record.cartId == null) {
             val cart = request { api.prepare(it) }
             check(cart.id > 0 && cart.buyerId == expected.auth!!.userId.toLong() && cart.status == "ACTIVE")
@@ -141,7 +150,7 @@ internal class FarmerTransactionController(private val api: FarmerTransactionApi
     fun submitOrder(phoneInput: String) = run {
         val record = state.value.record!!
         check(record.phase in setOf("QUOTE_READY", "PAYMENT_FAILED", "PAYMENT_CANCELLED"))
-        requirePickup(record.delivery)
+        requireDelivery(record.delivery)
         val phone = try { mpesaPhone(phoneInput) }
         catch (_: Exception) { throw ClientValidation("Enter a valid Kenyan M-Pesa phone number before requesting payment.") }
         verifiedQuote(record.quote!!, record.cartId ?: throw ClientValidation("The saved cart ID is unavailable. Reconcile checkout before continuing."),
@@ -210,17 +219,10 @@ internal class FarmerTransactionController(private val api: FarmerTransactionApi
             save(record.copy(phase = "CONFIRMED", orderId = id, paymentId = paymentId))
             return
         }
-        // A new order exists with confirmed payment but it does not match the reviewed quote.
-        // Do not keep polling forever; surface the mismatch so the user can contact support.
-        val unmatched = rows.firstOrNull { order ->
-            order.id !in record.beforeOrderIds.orEmpty() && paymentOutcome(order.paymentStatus) == "confirmed"
-        }
-        if (unmatched != null) {
-            save(record.copy(phase = "PAYMENT_FAILED"))
-            mutable.update { it.copy(notice = "Payment was confirmed but the created order does not match your reviewed basket. Do not pay again; contact support.") }
+        if (paymentId == null) {
+            mutable.update { it.copy(notice = "The checkout request returned no payment ID. No payment prompt was retried. Check My purchases for an order before continuing.") }
             return
         }
-        paymentId ?: return
         val latest = request { orders.payment(paymentId, it) }
         mutable.update { it.copy(payment = latest) }
         val outcome = paymentOutcome(latest.status)
@@ -242,7 +244,10 @@ internal class FarmerTransactionController(private val api: FarmerTransactionApi
             "PREPARING" -> prepareSaved() // Backend commits preparation/quote under original keys.
             "ORDER_PENDING" -> recoverOrder()
             "ORDER_CREATED" -> readOrder()
-            "PAYMENT_PENDING" -> { reconcilePayment(); poll() }
+            "PAYMENT_PENDING" -> {
+                reconcilePayment()
+                if (state.value.record?.phase == "PAYMENT_PENDING" && state.value.record?.paymentId != null) poll()
+            }
             "PAYMENT_FAILED", "PAYMENT_CANCELLED", "CONFIRMED" -> reconcilePayment()
         }
     }
@@ -251,7 +256,7 @@ internal class FarmerTransactionController(private val api: FarmerTransactionApi
         polling = scope.launch {
             val deadline = System.currentTimeMillis() + 120_000L
             var timeoutShown = false
-            while (isActive && state.value.record?.phase == "PAYMENT_PENDING") {
+            while (isActive && state.value.record?.phase == "PAYMENT_PENDING" && state.value.record?.paymentId != null) {
                 delay(if (timeoutShown) maxOf(pollMs, 10_000L) else pollMs)
                 if (state.value.busy) continue
                 if (!timeoutShown && System.currentTimeMillis() > deadline) {

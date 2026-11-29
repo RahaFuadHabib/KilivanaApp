@@ -35,19 +35,21 @@ import com.example.farmapp.viewmodel.FarmerProfileState
 
 @Composable
 internal fun FarmerProfileScreen(auth: AuthResponse, errorMessage: String?, modifier: Modifier,
-    isDarkTheme: Boolean, onToggleTheme: () -> Unit, onLogout: () -> Unit, isLoading: Boolean) {
+    isDarkTheme: Boolean, onToggleTheme: () -> Unit, onLogout: () -> Unit, isLoading: Boolean,
+    onOpenWallet: () -> Unit = {}) {
     val model: FarmerProfileViewModel = viewModel(key = "farmer-profile-${auth.userId}",
         factory = FarmerProfileViewModel.factory(FarmerProfileRepository(ApiClient.farmApiService)))
     val state by model.state.collectAsStateWithLifecycle()
     FarmerProfileContent(auth, state, model::savePhone, model::refresh, errorMessage, modifier,
-        isDarkTheme, onToggleTheme, onLogout, isLoading)
+        isDarkTheme, onToggleTheme, onLogout, isLoading, onOpenWallet)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun FarmerProfileContent(auth: AuthResponse, state: FarmerProfileState,
     onSavePhone: (String) -> Unit, onRefresh: () -> Unit, errorMessage: String?, modifier: Modifier,
-    isDarkTheme: Boolean, onToggleTheme: () -> Unit, onLogout: () -> Unit, isLoading: Boolean) {
+    isDarkTheme: Boolean, onToggleTheme: () -> Unit, onLogout: () -> Unit, isLoading: Boolean,
+    onOpenWallet: () -> Unit = {}) {
     val profile = state.profile
     val savedPhone = profile?.phoneNumber ?: auth.phoneNumber
     var phone by rememberSaveable(auth.userId) { mutableStateOf(savedPhone.orEmpty()) }
@@ -129,6 +131,18 @@ internal fun FarmerProfileContent(auth: AuthResponse, state: FarmerProfileState,
                         }
                         Icon(Icons.Default.Lock, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp))
                     }
+                }
+            }
+            OutlinedCard(onClick = onOpenWallet, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
+                Row(Modifier.fillMaxWidth().padding(18.dp), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    ProfileSettingIcon(Icons.Default.AccountBalanceWallet)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Wallet", style = MaterialTheme.typography.titleMedium)
+                        Text("View earnings, pending balance and payouts", style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant)
+                    }
+                    Icon(Icons.Default.ChevronRight, null, tint = colors.onSurfaceVariant)
                 }
             }
             ProfileSectionLabel("PREFERENCES")

@@ -188,7 +188,7 @@ import kotlinx.coroutines.launch
                             Text("Your order has been created and verified.",Modifier.padding(16.dp))
                             Button(onClick={go("payment/${checkoutState.order!!.id}")},enabled=!checkoutState.busy,modifier=Modifier.fillMaxWidth()){Text("Continue to payment review")}
                             TextButton(onClick={go("orders")}){Text("View orders")}
-                            TextButton(onClick=checkoutModel.controller::startNewBasket,enabled=!checkoutState.busy){Text("Start another checkout after this order is finished")}
+                            TextButton(onClick=checkoutModel.controller::startNewBasket,enabled=!checkoutState.busy){Text("Start another checkout")}
                             checkoutState.notice?.let{Text(it,Modifier.padding(16.dp))}
                         } else CheckoutScreen(items,addresses.rows.map(::brianAddress),addresses.busy,addresses.error,quote,{},
                             requestQuote={requestPreparation(it)},manageAddresses={go("addresses")},

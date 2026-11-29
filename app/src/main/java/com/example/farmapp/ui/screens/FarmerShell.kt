@@ -29,6 +29,8 @@ import com.example.farmapp.farmerpurchases.FarmerSellerOrdersApi
 import com.example.farmapp.farmerpurchases.FarmerSellerOrdersRepository
 import com.example.farmapp.network.TokenManager
 import com.example.farmapp.ui.navigation.FarmerDestination
+import com.example.farmapp.finance.SellerWalletContent
+import com.example.farmapp.finance.WalletSellerRole
 import com.example.farmapp.ui.theme.ForestGreen
 import com.example.farmapp.ui.theme.HarvestAmber
 
@@ -45,6 +47,7 @@ internal fun FarmerShell(
     modifier: Modifier = Modifier
 ) {
     var destination by rememberSaveable { mutableStateOf(FarmerDestination.HOME) }
+    var walletOpen by rememberSaveable { mutableStateOf(false) }
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var trackingFrom by rememberSaveable { mutableStateOf<FarmerDestination?>(null) }
@@ -220,9 +223,10 @@ internal fun FarmerShell(
             }
         }
     }
-    BackHandler(enabled = trackingFrom != null || selectedCropId != null || destination.backDestination() != null) {
+    BackHandler(enabled = walletOpen || trackingFrom != null || selectedCropId != null || destination.backDestination() != null) {
         if (!managementBusy) {
-            if (trackingFrom != null) trackingFrom = null
+            if (walletOpen) walletOpen = false
+            else if (trackingFrom != null) trackingFrom = null
             else if (showingCropOrders) showingCropOrders = false
             else if (selectedCropId != null) selectedCropId = null
             else destination = destination.backDestination() ?: FarmerDestination.HOME
@@ -308,7 +312,7 @@ internal fun FarmerShell(
             },
             bottomBar = {
                 FarmerBottomBar(destination) { tab ->
-                    if (!managementBusy) { trackingFrom = null; selectedCropId = null; showingCropOrders = false; destination = tab }
+                    if (!managementBusy) { walletOpen = false; trackingFrom = null; selectedCropId = null; showingCropOrders = false; destination = tab }
                 }
             }
         ) { padding ->
@@ -386,7 +390,13 @@ internal fun FarmerShell(
                         { scope.launch { refreshFarms() } }, createFarm, contentModifier)
                     FarmerDestination.MAP -> FarmerMapScreen(contentModifier)
                     FarmerDestination.SUPPLIES -> FarmerSuppliesScreen(contentModifier) { trackingFrom = FarmerDestination.SUPPLIES }
-                    FarmerDestination.PROFILE -> FarmerProfileScreen(auth, errorMessage, contentModifier, isDarkTheme, onToggleTheme, onLogout, isLoading)
+                    FarmerDestination.PROFILE -> if (walletOpen) {
+                        Box(contentModifier.verticalScroll(rememberScrollState())) {
+                            SellerWalletContent(WalletSellerRole.FARMER, Modifier.fillMaxWidth()) { walletOpen = false }
+                        }
+                    } else FarmerProfileScreen(auth, errorMessage, contentModifier, isDarkTheme, onToggleTheme, onLogout, isLoading) {
+                        walletOpen = true
+                    }
                 }
             }
         }

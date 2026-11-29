@@ -122,11 +122,6 @@ internal class FarmerPurchasesModel(application: Application) : AndroidViewModel
                     shape = RoundedCornerShape(22.dp), border = BorderStroke(1.dp, if (page == key) OrderGreen else Color(0xFFDCE3E0)),
                     colors = FilterChipDefaults.filterChipColors(selectedContainerColor = OrderGreen, selectedLabelColor = Color.White))
             }
-            if (transactions?.enabled == true && transactionState?.record != null)
-                FilterChip(selected = page == "transaction", onClick = { page = "transaction" }, enabled = !state.busy,
-                    label = { Text("Resume checkout", style = MaterialTheme.typography.labelMedium) },
-                    shape = RoundedCornerShape(22.dp), border = BorderStroke(1.dp, if (page == "transaction") OrderGreen else Color(0xFFDCE3E0)),
-                    colors = FilterChipDefaults.filterChipColors(selectedContainerColor = OrderGreen, selectedLabelColor = Color.White))
         }
         if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         state.notice?.let {
@@ -192,7 +187,21 @@ internal class FarmerPurchasesModel(application: Application) : AndroidViewModel
                     }
                 }
                 if (page == "delivery") {
-                    item { Text("Select a pickup station (required)", style = MaterialTheme.typography.titleMedium) }
+                    item { Text("Choose delivery method", style = MaterialTheme.typography.titleMedium) }
+                    items(state.addresses, key = { "a${it.id}" }) { address ->
+                        val addressId = address.id
+                        if (addressId != null) {
+                            val selected = state.selection == DeliverySelection.Door(addressId)
+                            OutlinedButton(onClick = { controller.selectAddress(addressId) }, enabled = !state.busy,
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = if (selected) ButtonDefaults.outlinedButtonColors(contentColor = OrderGreen, containerColor = com.example.farmapp.buyers.ui.theme.MessaTint) else ButtonDefaults.outlinedButtonColors()) {
+                                Icon(Icons.Default.Place, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp))
+                                Text("${address.label ?: "Saved address"}: ${address.addressText.orEmpty()}")
+                            }
+                        }
+                    }
+                    if (state.addresses.isNotEmpty() && state.stations.isNotEmpty())
+                        item { Text("Or collect from a pickup station", style = MaterialTheme.typography.titleSmall, color = TextSecondary) }
                     items(state.stations, key = { "s${it.id}" }) { station ->
                         val selected = state.selection == DeliverySelection.Station(station.id!!)
                         OutlinedButton(onClick = { controller.selectStation(station.id!!) }, enabled = !state.busy,
@@ -206,14 +215,15 @@ internal class FarmerPurchasesModel(application: Application) : AndroidViewModel
                         state.selection?.let {
                             OrderSection("Selected delivery") {
                                 val label = when (it) {
+                                    is DeliverySelection.Door -> "Delivery address: ${state.addresses.firstOrNull { row -> row.id == it.addressId }?.label ?: "Saved address"}"
                                     is DeliverySelection.Station -> "Pickup station: ${state.stations.firstOrNull { row -> row.id == it.pickupStationId }?.name ?: "#${it.pickupStationId}"}"
-                                    is DeliverySelection.TypedPickup, is DeliverySelection.Door -> "Select an available pickup station."
+                                    is DeliverySelection.TypedPickup -> "Select a saved address or an available pickup station."
                                 }
                                 Text(label, style = MaterialTheme.typography.bodyMedium, color = OrderGreen, fontWeight = FontWeight.SemiBold)
                             }
                         }
-                        if (state.selection !is DeliverySelection.Station) {
-                            Text("Choose an available pickup station before requesting a quote or creating an order.",
+                        if (state.selection == null || state.selection is DeliverySelection.TypedPickup) {
+                            Text("Choose a saved delivery address or an available pickup station before requesting a quote or creating an order.",
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                         }
                         if (transactions?.enabled == true) FarmerTransactionPanel(transactions, state.items, state.selection, autoStart = true)
@@ -223,8 +233,6 @@ internal class FarmerPurchasesModel(application: Application) : AndroidViewModel
                         }
                     }
                 }
-            } else if (page == "transaction" && transactions?.enabled == true) {
-                item { FarmerTransactionPanel(transactions, state.items, state.selection) }
             } else if (page == "history") {
                 item {
                     OrderSection {

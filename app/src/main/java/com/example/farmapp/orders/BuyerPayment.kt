@@ -82,7 +82,22 @@ internal class BuyerPaymentController(private val api: BuyerOrdersApi, sessions:
         val session = guard.current(com.example.farmapp.checkout.CheckoutOperation.READ_PAYMENTS)
         val response = api.payment(paymentId, session)
         if (!response.isSuccessful) { response.errorBody()?.close(); return null }
-        val payment = response.body()?.data ?: return null
+        val envelope = response.body() ?: return null
+        if (envelope.success != true) return null
+        val payment = envelope.data ?: return null
+        if (payment.id != paymentId || payment.amount == null || payment.amount.signum() <= 0) return null
+        payment.orderId?.let { orderId ->
+            if (orderId <= 0) return null
+            val ownedResponse = api.order(orderId, guard.current(com.example.farmapp.checkout.CheckoutOperation.READ_ORDERS))
+            if (!ownedResponse.isSuccessful || ownedResponse.body()?.success != true) {
+                ownedResponse.errorBody()?.close()
+                return null
+            }
+            val owned = ownedResponse.body()?.data ?: return null
+            if (runCatching { validateBuyerOrder(owned, session.auth!!.userId.toLong()) }.isFailure ||
+                owned.id != orderId || owned.total == null || payment.amount > owned.total) return null
+        }
+        guard.current(com.example.farmapp.checkout.CheckoutOperation.READ_PAYMENTS)
         val status = payment.status?.lowercase() ?: return null
         if (status !in paymentStatuses) return null
         val terminal = status in setOf("paid", "cancelled", "failed", "held", "settled", "refunded")

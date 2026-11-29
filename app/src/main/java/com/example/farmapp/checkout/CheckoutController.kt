@@ -209,11 +209,25 @@ internal class CheckoutController<CartData,CreatedOrderId,OrderData>(
         if (isAsync) {
             // Async checkout: no order row exists yet. Store the paymentId and wait for
             // payment confirmation before showing an order screen.
-            check(paymentId != null && paymentId > 0) { "Async checkout response missing paymentId." }
-            check(existingId == null) { "Async checkout response must not include an orderId." }
+            check(paymentId != null && paymentId > 0) { "Async checkout response is missing its payment ID. Check Orders before trying again." }
+            // A prompt may already have been sent. Persist the ID before checking its amount/status
+            // so recovery stays bound to this exact attempt even when the payload is inconsistent.
             save(journal.copy(phase="PAYMENT_PENDING",paymentId=paymentId))
+            check(contract.validAsyncCheckout(response, quote)) {
+                "The backend payment ID, pending status or amount did not match the reviewed quote. Do not retry this checkout; refresh its status."
+            }
+            check(existingId == null) { "Async checkout response must not include an orderId." }
             mutable.update{it.copy(order=null,paymentId=paymentId,phone=number,quote=quote,uncertain=false,justCreated=true,
                 notice="Payment prompt sent. Check your phone for the M-Pesa STK push. The order will appear after payment is confirmed.")}
+            return@launch
+        }
+        if (existingId != null) {
+            check(contract.isPaidReplay(response, quote)) { "The backend returned an existing order without confirming that this quote was already paid." }
+            check(existingId in before) { "An existing paid order was not present in the verified order history." }
+            val row=contract.verifyOrder(data(performRequest(CheckoutOperation.READ_ORDERS){repository.readOrder(existingId)},"Read existing paid order"),current().auth!!.userId.toLong(),journal.items,quote)
+            check(contract.orderId(row)==existingId && contract.isPaid(row)) { "The backend's existing order is not verified as paid." }
+            save(journal.copy(phase="ORDER_VERIFIED",orderId=existingId,paymentId=null))
+            mutable.update{it.copy(order=row,phone=number,quote=quote,uncertain=false,justCreated=false,notice="Payment was already confirmed. Your existing order is in Orders.")}
             return@launch
         }
         // Sync checkout: orderId is returned immediately (legacy path).

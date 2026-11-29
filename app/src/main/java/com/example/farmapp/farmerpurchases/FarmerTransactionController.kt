@@ -3,6 +3,7 @@ package com.example.farmapp.farmerpurchases
 import com.example.farmapp.checkout.*
 import com.example.farmapp.network.*
 import com.example.farmapp.network.canonical.CanonicalApiResponse
+import com.example.farmapp.marketplace.MarketplaceRepository
 import com.example.farmapp.orders.*
 import com.example.farmapp.payments.mpesaPhone
 import com.example.farmapp.payments.paymentOutcome
@@ -32,7 +33,8 @@ internal data class FarmerTransactionRecord(val key: String,
     @field:com.google.gson.annotations.JsonAdapter(JournalProductMapAdapter::class) val items: Map<Long, Int>, val delivery: CheckoutQuoteRequest,
     val phase: String = "PREPARING", val quote: CheckoutQuote? = null, val orderId: Long? = null,
     val paymentKey: String? = null, val paymentId: Long? = null, val quoteRequestId: String? = null, val cartId: Long? = null,
-    val phoneNumber: String? = null, val beforeOrderIds: Set<Long>? = emptySet())
+    val phoneNumber: String? = null, val beforeOrderIds: Set<Long>? = emptySet(),
+    val expectedSubtotal: java.math.BigDecimal? = null)
 internal interface FarmerTransactionStore {
     fun read(): FarmerTransactionRecord?
     fun write(record: FarmerTransactionRecord)
@@ -46,13 +48,17 @@ internal class FarmerTransactionController(private val api: FarmerTransactionApi
     private val sessions: SessionStore, private val expected: SessionSnapshot, private val disk: FarmerTransactionStore,
     private val scope: CoroutineScope, val enabled: Boolean, private val pollMs: Long = 5000,
     private val now: () -> Instant = Instant::now,
-    private val reportFailure: (Throwable) -> Unit = {}) {
+    private val reportFailure: (Throwable) -> Unit = {},
+    private val serverCart: FarmerCartRepository? = null,
+    private val marketplace: MarketplaceRepository? = null) {
     private val mutable = MutableStateFlow(FarmerTransactionState())
     val state = mutable.asStateFlow()
     private var readable = true
     private var polling: Job? = null
     private val sessionGuard = CheckoutSessionGuard(sessions, expected, FarmerPurchaserPolicy)
     private class ClientValidation(message: String) : Exception(message)
+    private class BackendRejection(val status: Int, val code: String? = null) :
+        Exception("Farmer checkout backend rejected the request (HTTP $status${code?.let { ", $it" }.orEmpty()}).")
     private fun requireDelivery(selection: DeliverySelection) {
         when (selection) {
             is DeliverySelection.Door -> check(selection.addressId > 0)
@@ -84,6 +90,11 @@ internal class FarmerTransactionController(private val api: FarmerTransactionApi
     private suspend fun <T> request(action: suspend (SessionSnapshot) -> Response<CanonicalApiResponse<T>>): T {
         val response = action(current())
         try { current() } catch (e: Exception) { response.errorBody()?.close(); throw e }
+        if (!response.isSuccessful) {
+            response.errorBody()?.close()
+            throw BackendRejection(response.code())
+        }
+        response.body()?.takeIf { it.success == false }?.let { throw BackendRejection(response.code(), it.error?.code) }
         return response.requirePurchaseData()
     }
     private fun verifiedQuote(quote: CheckoutQuote, cartId: Long, items: Map<Long, Int>,
@@ -95,6 +106,10 @@ internal class FarmerTransactionController(private val api: FarmerTransactionApi
         if (hasCartId != hasItems) throw ClientValidation("The delivery quote returned partial cart evidence; it must return both cartId and priced item lines, or neither.")
         if (hasCartId) try { verifyQuotedBasket(quote, cartId, items) }
         catch (_: Exception) { throw ClientValidation("The quoted cart or priced item lines did not match the saved basket. No purchase order was created.") }
+        state.value.record?.expectedSubtotal?.let { expectedSubtotal ->
+            if (quote.subtotal.compareTo(expectedSubtotal) != 0)
+                throw ClientValidation("The server cart total differs from the current Supplier product prices. Refresh the basket and request a new quote; no payment prompt was sent.")
+        }
         return quote
     }
     private fun run(action: suspend () -> Unit) {
@@ -110,6 +125,10 @@ internal class FarmerTransactionController(private val api: FarmerTransactionApi
                     failure is ClientValidation -> failure.message
                     saved?.phase == "PAYMENT_PENDING" && saved.paymentId != null ->
                         "Payment was requested, but its result could not be verified. Refresh checkout status before trying again."
+                    saved?.phase == "PAYMENT_PENDING" && failure is BackendRejection ->
+                        "${failure.message} No payment ID was returned. Check My purchases before starting another checkout; no request was retried."
+                    saved?.phase == "PAYMENT_PENDING" && failure is java.io.IOException ->
+                        "The checkout response was interrupted and no payment ID was received. The request may have reached the backend. Check My purchases; no prompt was retried."
                     else -> "Checkout is pending or could not be verified. Refresh to reconcile the saved request before trying again."
                 }
                 mutable.update { it.copy(notice = notice) }
@@ -129,8 +148,26 @@ internal class FarmerTransactionController(private val api: FarmerTransactionApi
         prepareSaved()
     }
     private suspend fun prepareSaved() {
-        val record = state.value.record!!
+        var record = state.value.record!!
         requireDelivery(record.delivery)
+        if (record.cartId == null) {
+            // A failed/cancelled payment leaves its cart in CHECKOUT_PROCESSING. Start the next
+            // attempt on a new ACTIVE cart and reapply exact saved quantities before checkout.
+            serverCart?.let { cart -> record.items.toSortedMap().forEach { (productId, quantity) ->
+                cart.add(productId, quantity)
+            } }
+        }
+        marketplace?.let { catalogue ->
+            var subtotal = java.math.BigDecimal.ZERO
+            record.items.toSortedMap().forEach { (productId, quantity) ->
+                val product = catalogue.detail(current(), productId)
+                check(product.productId.toLongOrNull() == productId && product.sellerId != expected.auth!!.userId.toString())
+                FarmerPurchaserPolicy.validateQuantity(product, quantity)
+                subtotal = subtotal.add(product.unitPrice.multiply(quantity.toBigDecimal()))
+            }
+            record = record.copy(expectedSubtotal = subtotal)
+            save(record)
+        }
         val cartId = if (record.cartId == null) {
             val cart = request { api.prepare(it) }
             check(cart.id > 0 && cart.buyerId == expected.auth!!.userId.toLong() && cart.status == "ACTIVE")
@@ -162,13 +199,33 @@ internal class FarmerTransactionController(private val api: FarmerTransactionApi
         save(record.copy(phase = "PAYMENT_PENDING", phoneNumber = phone, paymentId = null,
             orderId = null, beforeOrderIds = beforeOrderIds))
         val result = request { api.order(FarmerQuoteOrder(quote.quoteId, phone), it) }
-        check(result.paymentId != null && result.paymentId > 0 && result.orderId == null &&
-            result.amount?.compareTo(quote.total) == 0) {
-            "The backend payment response did not match the reviewed quote. Refresh checkout status before retrying."
+        val paymentId = result.paymentId?.takeIf { it > 0 }
+        if (paymentId != null) {
+            // Persist the attempt ID before validating the rest of the response. If the server
+            // accepted the prompt but returned a mismatched/partial payload, status recovery
+            // must still query that same attempt instead of inviting a duplicate prompt.
+            save(state.value.record!!.copy(paymentId = paymentId))
+            check(result.orderId == null && result.amount?.compareTo(quote.total) == 0) {
+                "The backend payment response did not match the reviewed quote. The same payment attempt was saved for status checks; do not send another prompt."
+            }
+            reconcilePayment()
+            poll()
+            return@run
         }
-        save(state.value.record!!.copy(paymentId = result.paymentId))
-        reconcilePayment()
-        poll()
+        // Backend is idempotent for a quote that already produced an order: after successful
+        // callback it returns {orderId, amount, status: PAID} instead of a second payment ID.
+        // This is the normal recovery result when the first response was lost after payment.
+        val completedOrderId = result.orderId?.takeIf { it > 0 }
+        if (completedOrderId != null && result.amount?.compareTo(quote.total) == 0) {
+            val completed = request { orders.order(completedOrderId, it) }
+            validateFarmerPurchaseOrder(completed, expected.auth!!.userId.toLong())
+            check(completed.id == completedOrderId && paymentOutcome(completed.paymentStatus) == "confirmed")
+            FarmerCheckoutContract.verifyOrder(completed, expected.auth!!.userId.toLong(), record.items, quote)
+            mutable.update { it.copy(order = completed) }
+            save(state.value.record!!.copy(phase = "CONFIRMED", orderId = completedOrderId))
+            return@run
+        }
+        throw ClientValidation("The backend did not return a usable payment ID or a verified paid order. Refresh checkout status before retrying; do not send another prompt.")
     }
     fun refreshQuote() = run {
         val record = state.value.record!!

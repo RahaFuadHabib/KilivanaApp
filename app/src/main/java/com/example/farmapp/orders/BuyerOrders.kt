@@ -16,6 +16,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.farmapp.data.remote.ApiClient
 import com.example.farmapp.network.*
 import com.example.farmapp.network.canonical.*
+import com.google.gson.JsonElement
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import retrofit2.Response
@@ -41,7 +42,8 @@ data class BuyerStkRequest(val orderId: Long, val phoneNumber: String) {
 }
 data class BuyerStkResponse(val paymentId: Long? = null, val orderId: Long? = null,
     val amount: BigDecimal? = null, val status: String? = null,
-    val darajaResponse: String? = null, val createdAt: String? = null)
+    // Backend's StkPushInitiateResponse exposes this as a nested JSON object.
+    val darajaResponse: JsonElement? = null, val createdAt: String? = null)
 interface BuyerOrdersApi {
     @POST("payments/stk-push/buyer") suspend fun initiateBuyerStk(@Body request: BuyerStkRequest,
         @Tag session: SessionSnapshot): Response<CanonicalApiResponse<BuyerStkResponse>>

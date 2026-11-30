@@ -164,6 +164,7 @@ import kotlinx.coroutines.launch
                     var deliverySelectionError by remember { mutableStateOf<String?>(null) }
                     var prepareRequest by remember { mutableStateOf<com.example.farmapp.buyers.data.DeliveryQuoteRequest?>(null) }
                     var confirmOrder by remember { mutableStateOf<Pair<String,String>?>(null) }
+                    var resetInterruptedCheckout by remember { mutableStateOf(false) }
                     val quote=checkoutState.quote?.takeIf{checkoutModel.controller.matchesCart(state.selection.cart) && it.deliveryMethod==deliveryMethod && if(deliveryMethod=="DOOR_DELIVERY")it.addressId==addresses.selectedId else if(pickupChoice==com.example.farmapp.buyers.ui.screens.PickupChoice.STATION)it.pickupStationId==pickupStationId else it.pickupLocation==pickupText.trim().takeIf{it.isNotBlank()}}
                     fun requestPreparation(addressId:Long?=addresses.selectedId) {
                         deliverySelectionError=null
@@ -183,7 +184,7 @@ import kotlinx.coroutines.launch
                     Column {
                         TextButton(onClick=checkoutModel.controller::recover,enabled=!checkoutState.busy){Text("Check checkout status")}
                         if(checkoutState.uncertain && !checkoutState.busy && checkoutState.order==null)
-                            TextButton(onClick=checkoutModel.controller::resetJournal){Text("Reset checkout")}
+                            TextButton(onClick={resetInterruptedCheckout=true}){Text("Reset interrupted checkout")}
                         if(checkoutState.order!=null) {
                             Text("Your order has been created and verified.",Modifier.padding(16.dp))
                             Button(onClick={go("payment/${checkoutState.order!!.id}")},enabled=!checkoutState.busy,modifier=Modifier.fillMaxWidth()){Text("Continue to payment review")}
@@ -225,10 +226,16 @@ import kotlinx.coroutines.launch
                             confirmButton={TextButton(onClick={prepareRequest=null;buyerCartSubtotal(model.shopping.state.value)?.let{checkoutModel.controller.prepare(model.shopping.state.value.selection.cart.toMap(),it,request)}}){Text("Upload cart and calculate")}},
                             dismissButton={TextButton(onClick={prepareRequest=null}){Text("Cancel")}})
                     }
+                    if(resetInterruptedCheckout) AlertDialog(
+                        onDismissRequest={resetInterruptedCheckout=false},
+                        title={Text("Reset interrupted checkout?")},
+                        text={Text("This clears the saved checkout on this device so you can calculate delivery again. Only continue if you did not receive an M-Pesa prompt and were not charged. If you were prompted or charged, cancel and check your purchases first." )},
+                        confirmButton={TextButton(onClick={resetInterruptedCheckout=false;checkoutModel.controller.resetJournal()}){Text("I was not prompted or charged")}},
+                        dismissButton={TextButton(onClick={resetInterruptedCheckout=false}){Text("Cancel")}})
                     confirmOrder?.let { (id,phone) ->
                         AlertDialog(onDismissRequest={confirmOrder=null},title={Text("Confirm payment prompt?")},
                             text={Text("Server-confirmed total: ${com.example.farmapp.buyers.model.formatKes(quote?.total)}. M-Pesa number: ${runCatching{buyerMpesaPhone(phone)}.getOrDefault("")}. The order will be created after payment succeeds.")},
-                            confirmButton={TextButton(onClick={confirmOrder=null;checkoutModel.controller.create(model.shopping.state.value.selection.cart.toMap(),id,phone)}){Text("Send M-Pesa prompt")}},
+                            confirmButton={TextButton(enabled=!checkoutState.busy,onClick={checkoutModel.controller.create(model.shopping.state.value.selection.cart.toMap(),id,phone);confirmOrder=null}){Text(if(checkoutState.busy)"Processing checkout…" else "Send M-Pesa prompt")}},
 dismissButton={TextButton(onClick={confirmOrder=null}){Text("Cancel")}})
                     }
                 }

@@ -199,9 +199,9 @@ internal class CheckoutController<CartData,CreatedOrderId,OrderData>(
         val quote=verifiedCheckoutQuote(journal.quote!!,journal.request!!,now())
         if (repository.requiresCartIdentity) verifyQuotedBasket(quote, checkNotNull(journal.cartId), journal.items)
         val number=contract.normalizePhone(phone)
-        val before=data(performRequest(CheckoutOperation.READ_ORDERS){repository.listOrders(current().auth!!.userId.toLong())},"Read existing orders")
-            .map{contract.orderId(contract.validateOrder(it,current().auth!!.userId.toLong()))}.toSet()
-        save(journal.copy(phase="ORDER_PENDING",beforeOrderIds=before))
+        // Do not read purchase history as a prerequisite for sending the payment prompt.
+        // The payment ID returned by this quote is the correlation key for callback recovery.
+        save(journal.copy(phase="ORDER_PENDING",beforeOrderIds=emptySet()))
         val response = data(performRequest(CheckoutOperation.CREATE_ORDER){repository.createOrder(quote.quoteId,number)},"Create order")
         val isAsync=contract.isAsyncCheckout(response)
         val paymentId=contract.paymentId(response)
@@ -209,16 +209,28 @@ internal class CheckoutController<CartData,CreatedOrderId,OrderData>(
         if (isAsync) {
             // Async checkout: no order row exists yet. Store the paymentId and wait for
             // payment confirmation before showing an order screen.
-            check(paymentId != null && paymentId > 0) { "Async checkout response missing paymentId." }
-            check(existingId == null) { "Async checkout response must not include an orderId." }
+            check(paymentId != null && paymentId > 0) { "Async checkout response is missing its payment ID. Check Orders before trying again." }
+            // A prompt may already have been sent. Persist the ID before checking its amount/status
+            // so recovery stays bound to this exact attempt even when the payload is inconsistent.
             save(journal.copy(phase="PAYMENT_PENDING",paymentId=paymentId))
+            check(contract.validAsyncCheckout(response, quote)) {
+                "The backend payment ID, pending status or amount did not match the reviewed quote. Do not retry this checkout; refresh its status."
+            }
+            check(existingId == null) { "Async checkout response must not include an orderId." }
             mutable.update{it.copy(order=null,paymentId=paymentId,phone=number,quote=quote,uncertain=false,justCreated=true,
                 notice="Payment prompt sent. Check your phone for the M-Pesa STK push. The order will appear after payment is confirmed.")}
             return@launch
         }
+        if (existingId != null) {
+            check(contract.isPaidReplay(response, quote)) { "The backend returned an existing order without confirming that this quote was already paid." }
+            val row=contract.verifyOrder(data(performRequest(CheckoutOperation.READ_ORDERS){repository.readOrder(existingId)},"Read existing paid order"),current().auth!!.userId.toLong(),journal.items,quote)
+            check(contract.orderId(row)==existingId && contract.isPaid(row)) { "The backend's existing order is not verified as paid." }
+            save(journal.copy(phase="ORDER_VERIFIED",orderId=existingId,paymentId=null))
+            mutable.update{it.copy(order=row,phone=number,quote=quote,uncertain=false,justCreated=false,notice="Payment was already confirmed. Your existing order is in Orders.")}
+            return@launch
+        }
         // Sync checkout: orderId is returned immediately (legacy path).
         val id = existingId ?: contract.createdOrderId(response)
-        check(id !in before)
         save(journal.copy(phase="ORDER_RETURNED",orderId=id)) // durable before payment screen or any STK call
         val row=contract.verifyOrder(data(performRequest(CheckoutOperation.READ_ORDERS){repository.readOrder(id)},"Read created order"),current().auth!!.userId.toLong(),journal.items,quote)
         check(contract.orderId(row)==id)
@@ -240,24 +252,14 @@ internal class CheckoutController<CartData,CreatedOrderId,OrderData>(
     /** Checks for the paid order created by the async payment callback. */
     suspend fun reconcilePaidAsyncOrder(): Boolean {
         if (journal.phase!="PAYMENT_PENDING" || journal.paymentId==null) return false
-        val rows=data(performRequest(CheckoutOperation.READ_ORDERS){repository.listOrders(current().auth!!.userId.toLong())},"List orders after payment")
-            .map{contract.validateOrder(it,current().auth!!.userId.toLong())}
-        val confirmed=rows.filter{contract.orderId(it) !in journal.beforeOrderIds && contract.isPaid(it)}
-        val newOrder=confirmed.firstOrNull{runCatching{
-            contract.verifyOrder(it,current().auth!!.userId.toLong(),journal.items,checkNotNull(journal.quote))
-        }.isSuccess} ?: run {
-            // A confirmed payment produced an order that doesn't match the reviewed quote —
-            // do not keep polling or let the user submit another order for the same basket.
-            val unmatched=confirmed.firstOrNull()
-            if (unmatched!=null) {
-                save(journal.copy(phase="ORDER_VERIFIED",orderId=contract.orderId(unmatched),paymentId=null))
-                mutable.update{it.copy(order=unmatched,paymentId=null,uncertain=false,needsRecovery=false,justCreated=true,
-                    notice="Your order was created but its amounts or items differ from the reviewed quote. Review it in Orders.")}
-                return true
-            }
-            return false
-        }
-        save(journal.copy(phase="ORDER_VERIFIED",orderId=contract.orderId(newOrder),paymentId=null))
+        val payment=data(performRequest(CheckoutOperation.READ_PAYMENTS){repository.readPayment(journal.paymentId!!)},"Read checkout payment")
+        if(payment.id!=journal.paymentId || payment.amount==null || payment.amount.compareTo(checkNotNull(journal.quote).total)!=0 ||
+            payment.status?.lowercase() !in setOf("paid","held","settled")) return false
+        val orderId=payment.orderId?.takeIf{it>0} ?: return false
+        val newOrder=data(performRequest(CheckoutOperation.READ_ORDERS){repository.readOrder(orderId)},"Read paid checkout order")
+        val verified=contract.verifyOrder(newOrder,current().auth!!.userId.toLong(),journal.items,checkNotNull(journal.quote))
+        check(contract.orderId(verified)==orderId && contract.isPaid(verified) && payment.amount<=checkNotNull(journal.quote).total)
+        save(journal.copy(phase="ORDER_VERIFIED",orderId=orderId,paymentId=null))
         mutable.update{it.copy(order=newOrder,paymentId=null,uncertain=false,needsRecovery=false,justCreated=true,
             notice="Payment confirmed. Your order has been created.")}
         return true
@@ -303,26 +305,10 @@ internal class CheckoutController<CartData,CreatedOrderId,OrderData>(
             // The acknowledged transition is durable. ACTIVE cart GET is not its status lookup.
             refreshQuote(journal.request!!)
         }else if(journal.phase=="ORDER_PENDING"){
-            val rows=data(performRequest(CheckoutOperation.READ_ORDERS){repository.listOrders(current().auth!!.userId.toLong())},"Reconcile orders")
-                .map{contract.validateOrder(it,current().auth!!.userId.toLong())}
-            val matching=rows.filter{contract.orderId(it) !in journal.beforeOrderIds && runCatching{contract.verifyOrder(it,current().auth!!.userId.toLong(),journal.items,journal.quote!!)}.isSuccess}
-            when {
-                matching.size == 1 -> {
-                    val order=matching.first()
-                    save(journal.copy(phase="ORDER_VERIFIED",orderId=contract.orderId(order)))
-                    mutable.update{it.copy(order=order,uncertain=false,needsRecovery=false,justCreated=true,
-                        notice="Your order was created. Review it in Orders.")}
-                }
-                matching.isEmpty() -> {
-                    // Checkout was attempted (ORDER_PENDING is set before createOrder is called).
-                    // The createOrder result is unknown — the order may exist on the server even
-                    // though we can't match it yet. Transition to CHECKOUT_ACKNOWLEDGED so the
-                    // user can check Orders and reset/retry instead of being stuck.
-                    save(journal.copy(phase="CHECKOUT_ACKNOWLEDGED"))
-                    mutable.update{it.copy(uncertain=true,notice="Your checkout may have reached the server. Inspect Orders before creating another order.")}
-                }
-                else -> mutable.update{it.copy(uncertain=true,notice="Order submission remains unresolved. ${matching.size} matching new order(s) found. Inspect Orders and contact support; do not create another order.")}
-            }
+            // Do not search history or adopt an order by similar basket contents. This backend
+            // returns a paymentId for quote checkout; if that response was lost, keep the
+            // attempt unresolved rather than confusing it with an older purchase.
+            mutable.update{it.copy(uncertain=true,notice="The checkout response was interrupted before its payment ID was saved. No second prompt was sent. Check your purchases and contact support before retrying this quote.")}
         }else {
             val cart=data(performRequest(CheckoutOperation.READ_CART){repository.readCart(current().auth!!.userId.toLong())},"Reconcile cart").let(::metadata)
             if(journal.phase in setOf("CHECKOUT_PENDING","CHECKOUT_ACKNOWLEDGED") && journal.cartId!=null &&

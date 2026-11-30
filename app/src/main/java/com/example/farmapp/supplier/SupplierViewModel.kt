@@ -12,6 +12,10 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 data class SupplierUiState(val generation: Long = -1, val listings: List<SupplyListing> = emptyList(),
     val categories: List<CanonicalCategoryDto> = emptyList(), val profile: SupplierProfile? = null,
+    val warehouses: List<SupplierWarehouse> = emptyList(),
+    val warehouseError: String? = null,
+    val warehouseSubmitting: Boolean = false,
+    val warehouseActionError: String? = null,
     val loading: Boolean = false, val profileLoading: Boolean = false, val categoriesLoading: Boolean = false,
     val error: String? = null, val profileError: String? = null, val categoryError: String? = null,
     val selectedId: Long? = null, val detail: SupplyListing? = null, val detailLoading: Boolean = false,
@@ -74,6 +78,11 @@ internal class SupplierStateHolder(private val repository: SupplierRepository, p
                         try { val categories = repository.categories(expected); publish(expected) { it.copy(categories = categories, categoriesLoading = false, categoryError = null) } }
                         catch (e: CancellationException) { throw e }
                         catch (e: Exception) { publish(expected) { it.copy(categoriesLoading = false, categoryError = message(e)) } }
+                    }
+                    launch {
+                        try { val warehouses = repository.warehouses(expected); publish(expected) { it.copy(warehouses = warehouses, warehouseError = null) } }
+                        catch (e: CancellationException) { throw e }
+                        catch (e: Exception) { publish(expected) { it.copy(warehouseError = message(e)) } }
                     }
                     launch {
                         try { val profile = batch.profile(); publish(expected) { it.copy(profile = profile, profileLoading = false, profileError = null) } }
@@ -139,10 +148,25 @@ internal class SupplierStateHolder(private val repository: SupplierRepository, p
     }
     fun closeDetail() { if (!gate.get()) { detailJob?.cancel(); state.update { it.copy(selectedId = null, detail = null, detailError = null, actionError = null, notice = null) } } }
     fun create(draft: SupplyDraft) = mutate(PendingSupplyOperation(SupplyOperation.CREATE)) { expected ->
-        draft.request(state.value.categories) // Validate locally before even the catalogue preflight.
+        draft.request(state.value.categories, warehouses = state.value.warehouses.filter { it.active == true }) // Validate before the catalogue preflight.
         repository.create(expected, draft)
     }
     fun update(id: Long, draft: SupplyDraft) = mutate(PendingSupplyOperation(SupplyOperation.UPDATE, id)) { repository.update(it, id, draft) }
+    fun createWarehouse(request: SupplierWarehouseRequest) {
+        if (gate.get() || !gate.compareAndSet(false, true)) return
+        val expected = sessions.session.value
+        try { repository.owner(expected) } catch (_: SupplierFailure) { gate.set(false); return }
+        state.update { it.copy(warehouseSubmitting = true, warehouseActionError = null) }
+        writeJob = scope.launch {
+            try {
+                val created = repository.createWarehouse(expected, request)
+                publish(expected) { current -> current.copy(warehouses = (current.warehouses.filterNot { it.id == created.id } + created)
+                    .sortedWith(compareBy<SupplierWarehouse> { it.defaultLocation != true }.thenByDescending { it.id }), warehouseActionError = null) }
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { publish(expected) { it.copy(warehouseActionError = message(e)) } }
+            finally { gate.set(false); publish(expected) { it.copy(warehouseSubmitting = false) } }
+        }
+    }
     fun upload(id: Long, photo: SupplierPhoto) = mutate(PendingSupplyOperation(SupplyOperation.UPLOAD, id)) { repository.upload(it, id, photo) }
     fun gallery(id: Long, action: GalleryAction) = mutate(PendingSupplyOperation(SupplyOperation.GALLERY, id)) { repository.gallery(it, id, action) }
     private fun mutate(pending: PendingSupplyOperation, action: suspend (SessionSnapshot) -> SupplyListing) {
@@ -214,6 +238,7 @@ class SupplierViewModel internal constructor(private val holderFactory: (Corouti
     fun closeDetail() = holder.closeDetail()
     fun create(draft: SupplyDraft) = holder.create(draft)
     fun update(id: Long, draft: SupplyDraft) = holder.update(id, draft)
+    fun createWarehouse(request: SupplierWarehouseRequest) = holder.createWarehouse(request)
     fun upload(id: Long, photo: SupplierPhoto) = holder.upload(id, photo)
     fun gallery(id: Long, action: GalleryAction) = holder.gallery(id, action)
     fun acknowledgePending() = holder.acknowledgePending()

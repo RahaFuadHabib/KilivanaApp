@@ -17,6 +17,7 @@ data class CanonicalProductDto(
     val minimumOrderQty: Int? = null,
     val status: String? = null,
     val farmId: Long? = null,
+    val warehouseId: Long? = null,
     val statusReason: String? = null,
     val createdAt: String? = null,
     val updatedAt: String? = null,

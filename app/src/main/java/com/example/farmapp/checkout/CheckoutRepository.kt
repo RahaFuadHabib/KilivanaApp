@@ -1,6 +1,7 @@
 package com.example.farmapp.checkout
 
 import com.example.farmapp.network.canonical.CanonicalApiResponse
+import com.example.farmapp.orders.PaymentDto
 import retrofit2.Response
 
 /**
@@ -23,4 +24,6 @@ internal interface CheckoutRepository<CartData, CreatedOrderId, OrderData> {
     suspend fun createOrder(quoteId: String, phoneNumber: String): Response<CanonicalApiResponse<CreatedOrderId>>
     suspend fun listOrders(purchaserId: Long): Response<CanonicalApiResponse<List<OrderData>>>
     suspend fun readOrder(orderId: Long): Response<CanonicalApiResponse<OrderData>>
+    suspend fun readPayment(paymentId: Long): Response<CanonicalApiResponse<PaymentDto>> =
+        error("Payment status lookup is unavailable")
 }

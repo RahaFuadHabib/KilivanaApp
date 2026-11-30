@@ -117,7 +117,8 @@ class SupplierRepository(private val api: SupplierApi, private val sessions: Ses
     internal fun readBatch(expected: SessionSnapshot, scope: CoroutineScope) = ReadBatch(expected, scope)
     suspend fun create(expected: SessionSnapshot, draft: SupplyDraft): SupplyListing {
         val id = owner(expected)
-        val request = draft.request(categories(expected))
+        val warehouses = warehouses(expected).filter { it.active == true }
+        val request = draft.request(categories(expected), warehouses = warehouses)
         val created = read(api.create(request, expected))
         val result = afterWrite { created.toSupply(id).also { owner(expected) } }
         if (result.status != CanonicalProductStatus.PENDING_APPROVAL) throw SupplierFailure("Unexpected creation status. Inspect My supplies before continuing.")
@@ -127,7 +128,8 @@ class SupplierRepository(private val api: SupplierApi, private val sessions: Ses
         val current = listing(expected, id)
         if (current.status != CanonicalProductStatus.PENDING_APPROVAL)
             throw SupplierFailure("Only pending listings can be edited here until the backend defines reapproval for published listings.", true)
-        val request = draft.request(categories(expected), current.reserved)
+        val warehouses = warehouses(expected).filter { it.active == true }
+        val request = draft.request(categories(expected), current.reserved, warehouses)
         val updated = read(api.update(id, request, expected))
         val result = afterWrite { updated.toSupply(owner(expected)) }
         if (result.id != id) throw SupplierFailure("Updated supply could not be verified.")

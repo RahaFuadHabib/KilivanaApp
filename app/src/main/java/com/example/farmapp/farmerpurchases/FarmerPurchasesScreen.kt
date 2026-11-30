@@ -41,17 +41,19 @@ import com.example.farmapp.orders.*
 internal class FarmerPurchasesModel(application: Application) : AndroidViewModel(application) {
     private val expected = TokenManager.session.value
     private val persistence = FarmerPurchasePersistence(application, expected.auth!!.userId)
+    private val marketplace = MarketplaceRepository(ApiClient.marketplaceApi, TokenManager)
+    private val serverCart = FarmerCartRepository(ApiClient.authenticatedService(PurchaserCartApi::class.java),
+        TokenManager, expected, persistence.cartWrites)
     val transactions = FarmerTransactionController(ApiClient.authenticatedService(FarmerTransactionApi::class.java),
         ApiClient.buyerOrdersApi, TokenManager, expected, FarmerTransactionPreferences(application, expected.auth!!.userId), viewModelScope,
-        true)
+        true, serverCart = serverCart, marketplace = marketplace)
     private val orders = FarmerCheckoutRepository(ApiClient.buyerOrdersApi, TokenManager, expected)
-    val controller = FarmerPurchaseController(MarketplaceRepository(ApiClient.marketplaceApi, TokenManager), orders,
+    val controller = FarmerPurchaseController(marketplace, orders,
         FarmerAddressRepository(ApiClient.buyerAddressApi, TokenManager, expected),
         FarmerPickupRepository(ApiClient.buyerPickupApi, TokenManager, expected),
         FarmerTrackingRepository(ApiClient.deliveryTrackingApi, orders, TokenManager, expected),
         FarmerPaymentRepository(ApiClient.buyerOrdersApi, TokenManager, expected), TokenManager, expected,
-        persistence.journal, persistence.attempts, persistence.serverBasket, viewModelScope,
-        FarmerCartRepository(ApiClient.authenticatedService(PurchaserCartApi::class.java), TokenManager, expected, persistence.cartWrites))
+        persistence.journal, persistence.attempts, persistence.serverBasket, viewModelScope, serverCart)
     init { if (transactions.enabled) transactions.recover() }
 }
 

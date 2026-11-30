@@ -155,8 +155,8 @@ internal fun validateFarmerPurchaseOrder(order: BuyerOrderDto, purchaserId: Long
     return order
 }
 
-/** Purchaser payment route is payments/stk-push/buyer, NEVER seller collections /farmer.
- * No initiation call is reachable in this batch, even when Buyer environment checks pass.
+/** Order-bound payment reads and the legacy buyer STK route. Current cart checkout starts
+ * payment through POST /checkout/order so the server can create the order after callback success.
  */
 internal class FarmerPaymentRepository(private val api: BuyerOrdersApi,
     sessions: SessionStore, expected: SessionSnapshot) : PurchaserPaymentRepository<BuyerOrderDto, PaymentDto, BuyerStkResponse> {

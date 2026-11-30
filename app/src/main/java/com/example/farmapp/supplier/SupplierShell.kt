@@ -51,8 +51,8 @@ import java.math.BigDecimal
 private enum class SupplierTab(val title: String) { DASHBOARD("Dashboard"), SUPPLIES("Supplies"), ORDERS("Orders"), PROFILE("Profile") }
 
 private val SupplyDraftSaver = listSaver<SupplyDraft, String>(
-    save = { listOf(it.name, it.description, it.unit, it.price, it.available, it.minimum, it.categoryId?.toString().orEmpty()) },
-    restore = { SupplyDraft(it[0], it[1], it[2], it[3], it[4], it[5], it[6].toLongOrNull()) }
+    save = { listOf(it.name, it.description, it.unit, it.price, it.available, it.minimum, it.categoryId?.toString().orEmpty(), it.warehouseId?.toString().orEmpty()) },
+    restore = { SupplyDraft(it[0], it[1], it[2], it[3], it[4], it[5], it[6].toLongOrNull(), it[7].toLongOrNull()) }
 )
 
 @Composable
@@ -62,7 +62,7 @@ fun SupplierShell(session: SessionSnapshot, onLogout: () -> Unit, isDarkTheme: B
     val state by model.uiState.collectAsStateWithLifecycle()
     val visible = if (!session.loggingOut && state.generation == session.generation) state else SupplierUiState(loading = true, profileLoading = true)
     SupplierContent(visible, session.auth?.fullName.orEmpty(), onLogout, isDarkTheme, onToggleTheme, signingOut || session.loggingOut,
-        model::refresh, model::open, model::closeDetail, model::create, model::update, model::upload, model::acknowledgePending, modifier, model::gallery, model::loadOrders)
+        model::refresh, model::open, model::closeDetail, model::create, model::update, model::upload, model::acknowledgePending, modifier, model::gallery, model::loadOrders, model::createWarehouse)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -71,10 +71,10 @@ internal fun SupplierContent(state: SupplierUiState, name: String, onLogout: () 
     toggleTheme: () -> Unit, signingOut: Boolean, refresh: () -> Unit, open: (Long) -> Unit, close: () -> Unit,
     create: (SupplyDraft) -> Unit, update: (Long, SupplyDraft) -> Unit, upload: (Long, SupplierPhoto) -> Unit,
     acknowledge: () -> Unit, modifier: Modifier = Modifier, gallery: ((Long, GalleryAction) -> Unit)? = null,
-    loadOrders: (Boolean) -> Unit = {}) {
+    loadOrders: (Boolean) -> Unit = {}, createWarehouse: (SupplierWarehouseRequest) -> Unit = {}) {
     SupplierTheme(dark) {
         SupplierScreenContent(state, name, onLogout, dark, toggleTheme, signingOut, refresh, open, close,
-            create, update, upload, acknowledge, modifier, gallery, loadOrders)
+            create, update, upload, acknowledge, modifier, gallery, loadOrders, createWarehouse)
     }
 }
 
@@ -83,10 +83,12 @@ internal fun SupplierContent(state: SupplierUiState, name: String, onLogout: () 
 private fun SupplierScreenContent(state: SupplierUiState, name: String, onLogout: () -> Unit, dark: Boolean,
     toggleTheme: () -> Unit, signingOut: Boolean, refresh: () -> Unit, open: (Long) -> Unit, close: () -> Unit,
     create: (SupplyDraft) -> Unit, update: (Long, SupplyDraft) -> Unit, upload: (Long, SupplierPhoto) -> Unit,
-    acknowledge: () -> Unit, modifier: Modifier, gallery: ((Long, GalleryAction) -> Unit)?, loadOrders: (Boolean) -> Unit) {
+    acknowledge: () -> Unit, modifier: Modifier, gallery: ((Long, GalleryAction) -> Unit)?, loadOrders: (Boolean) -> Unit,
+    createWarehouse: (SupplierWarehouseRequest) -> Unit) {
     val compactNavigation = LocalDensity.current.fontScale > 1.2f
     var tab by rememberSaveable { mutableStateOf(SupplierTab.DASHBOARD) }
     var walletOpen by rememberSaveable(state.generation) { mutableStateOf(false) }
+    var warehouseDialog by rememberSaveable(state.generation) { mutableStateOf(false) }
     var creating by rememberSaveable(state.generation) { mutableStateOf(false) }
     var draftPhoto by remember(state.generation) { mutableStateOf<SupplierPhoto?>(null) }
     var profileEditor by remember { mutableStateOf(false) }
@@ -170,8 +172,8 @@ private fun SupplierScreenContent(state: SupplierUiState, name: String, onLogout
             if (creating) {
                 state.categoryError?.let { item { SupplierError(it, refresh) } }
                 if (state.categoriesLoading) item { SupplierLoading("Loading Supplier categories") }
-                item { SupplyEditorForm(draft, { draft = it }, state.categories, state.submitting || state.pending != null || state.refreshing,
-                    state.categoriesLoading, state.categoryError,
+                item { SupplyEditorForm(draft, { draft = it }, state.categories, state.warehouses, state.submitting || state.pending != null || state.refreshing,
+                    state.categoriesLoading, state.categoryError, state.warehouseError,
                     photos = { SupplierDraftPhotoSelector(draftPhoto, { draftPhoto = it }, state.submitting || state.pending != null) }, save = create) }
             } else if (inDetails) {
                 if (state.detailLoading) item { SupplierLoading("Loading your supply") }
@@ -179,8 +181,8 @@ private fun SupplierScreenContent(state: SupplierUiState, name: String, onLogout
                 state.detail?.let { listing ->
                     if (editing) item {
                         state.categoryError?.let { SupplierError(it, refresh) }
-                        SupplyEditorForm(draft, { draft = it }, state.categories, state.submitting || state.pending != null || state.refreshing,
-                            state.categoriesLoading, state.categoryError,
+                        SupplyEditorForm(draft, { draft = it }, state.categories, state.warehouses, state.submitting || state.pending != null || state.refreshing,
+                            state.categoriesLoading, state.categoryError, state.warehouseError,
                             photos = { key(listing.id) { SupplierPhotoSection(listing, state, upload) } }) { update(listing.id, it) }
                     }
                     else item {
@@ -274,6 +276,17 @@ private fun SupplierScreenContent(state: SupplierUiState, name: String, onLogout
                         }
                     }
                     item { TextButton(onClick = { profileEditor = true }, enabled = !state.submitting) { Text("Edit profile") } }
+                    item {
+                        SupplierSection("Dispatch warehouses", "Active warehouses are required when publishing supplies.") {
+                            state.warehouseError?.let { Text("Warehouses could not be loaded. Refresh and try again.", color = MaterialTheme.colorScheme.error) }
+                            state.warehouseActionError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                            state.warehouses.forEach { warehouse ->
+                                SupplierField(warehouse.name.orEmpty(), "${warehouse.address}, ${warehouse.county}${if (warehouse.active == true) " · Active" else " · Inactive"}")
+                            }
+                            if (state.warehouses.none { it.active == true }) Text("Add an active warehouse before creating a supply.")
+                            OutlinedButton(onClick = { warehouseDialog = true }, enabled = !state.warehouseSubmitting && !state.submitting) { Text("Add dispatch warehouse") }
+                        }
+                    }
                     if (state.profileLoading) item { SupplierLoading("Loading your business profile") }
                     state.profileError?.let { item { SupplierError(it, refresh) } }
                     state.profile?.let { profile -> item { Card(shape = RoundedCornerShape(24.dp)) {
@@ -303,6 +316,10 @@ private fun SupplierScreenContent(state: SupplierUiState, name: String, onLogout
         }
     }
     if (profileEditor) com.example.farmapp.profile.ProfileEditor { profileEditor = false; refresh() }
+    if (warehouseDialog) SupplierWarehouseDialog(state.warehouseSubmitting, onDismiss = { if (!state.warehouseSubmitting) warehouseDialog = false }) { request ->
+        createWarehouse(request)
+        warehouseDialog = false
+    }
     if (discardAction != null) AlertDialog(onDismissRequest = { discardAction = null }, title = { Text("Discard unsaved changes?") },
         text = { Text("Your unfinished supply details will be lost.") },
         confirmButton = { TextButton(onClick = { val action = discardAction; discardAction = null; if (action != null) leave(action) }) { Text("Discard changes") } },
@@ -335,22 +352,51 @@ private fun SupplierScreenContent(state: SupplierUiState, name: String, onLogout
 @Composable internal fun SupplyEditor(draft: SupplyDraft, change: (SupplyDraft) -> Unit,
     categories: List<CanonicalCategoryDto>, busy: Boolean, categoriesLoading: Boolean,
     categoryError: String?, save: (SupplyDraft) -> Unit) {
-    SupplyEditorForm(draft, change, categories, busy, categoriesLoading, categoryError, null, save)
+    SupplyEditorForm(draft, change, categories, emptyList(), busy, categoriesLoading, categoryError, null, null, save)
+}
+
+@Composable private fun SupplierWarehouseDialog(busy: Boolean, onDismiss: () -> Unit,
+    submit: (SupplierWarehouseRequest) -> Unit) {
+    var name by rememberSaveable { mutableStateOf("") }
+    var address by rememberSaveable { mutableStateOf("") }
+    var county by rememberSaveable { mutableStateOf("") }
+    var latitude by rememberSaveable { mutableStateOf("") }
+    var longitude by rememberSaveable { mutableStateOf("") }
+    var error by rememberSaveable { mutableStateOf<String?>(null) }
+    AlertDialog(onDismissRequest = onDismiss, title = { Text("Add dispatch warehouse") },
+        text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Use the warehouse’s coordinates so the backend can validate it as a dispatch location.")
+            OutlinedTextField(name, { name = it }, label = { Text("Warehouse name") }, singleLine = true)
+            OutlinedTextField(address, { address = it }, label = { Text("Street or physical address") }, singleLine = true)
+            OutlinedTextField(county, { county = it }, label = { Text("County") }, singleLine = true)
+            OutlinedTextField(latitude, { latitude = it }, label = { Text("Latitude") }, singleLine = true)
+            OutlinedTextField(longitude, { longitude = it }, label = { Text("Longitude") }, singleLine = true)
+            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        } },
+        confirmButton = { TextButton(enabled = !busy, onClick = {
+            val lat = latitude.toDoubleOrNull(); val lon = longitude.toDoubleOrNull()
+            if (name.isBlank() || address.isBlank() || county.isBlank() || lat == null || lon == null ||
+                !lat.isFinite() || lat !in -90.0..90.0 || !lon.isFinite() || lon !in -180.0..180.0) {
+                error = "Enter a name, address, county and valid latitude/longitude."
+            } else submit(SupplierWarehouseRequest(name.trim(), address.trim(), county.trim(), lat, lon))
+        }) { Text("Save warehouse") } },
+        dismissButton = { TextButton(onClick = onDismiss, enabled = !busy) { Text("Cancel") } })
 }
 
 @Composable private fun SupplyEditorForm(draft: SupplyDraft, change: (SupplyDraft) -> Unit,
-    categories: List<CanonicalCategoryDto>, busy: Boolean, categoriesLoading: Boolean,
-    categoryError: String?, photos: (@Composable () -> Unit)?, save: (SupplyDraft) -> Unit) {
+    categories: List<CanonicalCategoryDto>, warehouses: List<SupplierWarehouse>, busy: Boolean, categoriesLoading: Boolean,
+    categoryError: String?, warehouseError: String?, photos: (@Composable () -> Unit)?, save: (SupplyDraft) -> Unit) {
     var menu by remember { mutableStateOf(false) }
     var reviewed by rememberSaveable { mutableStateOf(false) }
     var confirm by remember { mutableStateOf(false) }
     val focus = LocalFocusManager.current
-    val errors = if (reviewed) draft.validationErrors(categories) else emptyMap()
+    val errors = if (reviewed) draft.validationErrors(categories, warehouses) else emptyMap()
     val categoriesReady = !categoriesLoading && categoryError == null && categories.isNotEmpty()
+    val warehousesReady = warehouseError == null && warehouses.any { it.active == true }
     val review: () -> Unit = {
         focus.clearFocus()
         reviewed = true
-        if (!busy && categoriesReady && draft.validationErrors(categories).isEmpty()) confirm = true
+        if (!busy && categoriesReady && warehousesReady && draft.validationErrors(categories, warehouses).isEmpty()) confirm = true
     }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Supply details", style = MaterialTheme.typography.titleLarge)
@@ -375,6 +421,21 @@ private fun SupplierScreenContent(state: SupplierUiState, name: String, onLogout
         }
         errors[SupplyField.CATEGORY]?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         }
+        SupplierSection("Dispatch warehouse", "Choose where this supply will be dispatched from.") {
+            Box {
+                OutlinedButton(onClick = { menu = true }, enabled = !busy && warehousesReady) {
+                    Text(warehouses.firstOrNull { it.id == draft.warehouseId }?.name ?: "Choose active warehouse")
+                }
+                DropdownMenu(menu, { menu = false }) { warehouses.filter { it.active == true }.forEach { warehouse ->
+                    DropdownMenuItem(text = { Text(warehouse.name.orEmpty()) }, onClick = { change(draft.copy(warehouseId = warehouse.id)); menu = false })
+                } }
+            }
+            when {
+                warehouseError != null -> Text("Supplier warehouses are unavailable. Retry loading before submitting.", color = MaterialTheme.colorScheme.error)
+                warehouses.isEmpty() -> Text("Add an active warehouse to your supplier profile before creating a supply.", color = MaterialTheme.colorScheme.error)
+            }
+            errors[SupplyField.WAREHOUSE]?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        }
         SupplierSection("Pricing & stock") {
         SupplierDraftField("Unit (kg, bag, piece...)", draft.unit, { change(draft.copy(unit = it)) }, SupplyField.UNIT, errors, busy)
         SupplierDraftField("Price per unit (KES)", draft.price, { change(draft.copy(price = it)) }, SupplyField.PRICE, errors, busy, KeyboardType.Decimal)
@@ -383,14 +444,14 @@ private fun SupplierScreenContent(state: SupplierUiState, name: String, onLogout
         }
         if (photos != null) SupplierSection("Product images") { photos() }
         Text("Listings require administrator approval.", style = MaterialTheme.typography.bodySmall)
-        Button(onClick = review, modifier = Modifier.fillMaxWidth(), enabled = !busy && categoriesReady) { Text("Review supply") }
+        Button(onClick = review, modifier = Modifier.fillMaxWidth(), enabled = !busy && categoriesReady && warehousesReady) { Text("Review supply") }
     }
     if (confirm) AlertDialog(onDismissRequest = { confirm = false }, title = { Text("Confirm supply submission") },
         text = { Text("${draft.name.trim()} | KES ${draft.price} / ${draft.unit}\nAvailable stock: ${draft.available}. Submit once and wait for the server response.") },
         confirmButton = { TextButton(onClick = {
-            if (confirm && !busy && categoriesReady) {
+            if (confirm && !busy && categoriesReady && warehousesReady) {
                 confirm = false
-                if (draft.validationErrors(categories).isEmpty()) save(draft)
+                if (draft.validationErrors(categories, warehouses).isEmpty()) save(draft)
             }
         }, enabled = !busy && categoriesReady) { Text("Submit supply") } },
         dismissButton = { TextButton(onClick = { confirm = false }) { Text("Keep editing") } })

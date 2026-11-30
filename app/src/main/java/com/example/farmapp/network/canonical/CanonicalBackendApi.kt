@@ -42,7 +42,7 @@ data class CanonicalFarmProfileRequest(val farmName: String, val location: Strin
 data class CanonicalProfileUpdate(val name: String, val email: String, val phone: String)
 data class CanonicalProductRequest(val name: String, val description: String, val unit: String,
     val price: BigDecimal, val stockQty: Int, val minimumOrderQty: Int, val categoryId: Long,
-    val farmId: Long? = null)
+    val farmId: Long? = null, val warehouseId: Long? = null)
 
 data class CanonicalFarmRequest(val name: String, val county: String, val subCounty: String? = null,
     val address: String, val latitude: Double? = null, val longitude: Double? = null,

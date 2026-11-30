@@ -10,10 +10,14 @@ internal interface CheckoutContract<CartData, CreatedOrderId, OrderData> {
     fun createdOrderId(value: CreatedOrderId): Long
     /** True when the checkout endpoint returns a paymentId with null orderId (async order creation). */
     fun isAsyncCheckout(value: CreatedOrderId): Boolean = false
+    /** Validates that an async payment response belongs to the quote just reviewed. */
+    fun validAsyncCheckout(value: CreatedOrderId, quote: CheckoutQuote): Boolean = false
     /** Extract the paymentId from an async checkout response; null for sync checkout. */
     fun paymentId(value: CreatedOrderId): Long? = null
     /** Extract an existing orderId from a sync checkout response; null for async. */
     fun existingOrderId(value: CreatedOrderId): Long? = null
+    /** True only for the backend's idempotent response to a quote already paid and ordered. */
+    fun isPaidReplay(value: CreatedOrderId, quote: CheckoutQuote): Boolean = false
     fun validateOrder(order: OrderData, purchaserId: Long): OrderData
     fun verifyOrder(order: OrderData, purchaserId: Long, items: Map<Long, Int>, quote: CheckoutQuote): OrderData
     fun orderId(order: OrderData): Long

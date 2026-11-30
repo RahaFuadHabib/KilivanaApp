@@ -23,8 +23,14 @@ internal object BuyerCheckoutContract : CheckoutContract<JsonObject, BuyerStkRes
     }
     override fun createdOrderId(value: BuyerStkResponse): Long = value.orderId ?: throw IllegalStateException("Async checkout returned no orderId; use paymentId() instead.")
     override fun isAsyncCheckout(value: BuyerStkResponse): Boolean = value.orderId == null && value.paymentId != null && value.paymentId > 0
+    override fun validAsyncCheckout(value: BuyerStkResponse, quote: CheckoutQuote): Boolean =
+        isAsyncCheckout(value) && value.status?.lowercase() == "pending" &&
+            value.amount?.compareTo(quote.total) == 0
     override fun paymentId(value: BuyerStkResponse): Long? = value.paymentId?.takeIf { it > 0 }
     override fun existingOrderId(value: BuyerStkResponse): Long? = value.orderId?.takeIf { it > 0 }
+    override fun isPaidReplay(value: BuyerStkResponse, quote: CheckoutQuote) =
+        value.paymentId == null && value.orderId != null && value.status == "PAID" &&
+            value.amount?.compareTo(quote.total) == 0
     override fun validateOrder(order: BuyerOrderDto, purchaserId: Long) = validateBuyerOrder(order, purchaserId)
     override fun verifyOrder(order: BuyerOrderDto, purchaserId: Long, items: Map<Long, Int>, quote: CheckoutQuote) =
         verifyPurchasedOrder(order, purchaserId, items, quote)

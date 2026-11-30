@@ -42,11 +42,11 @@ internal class JournalProductMapAdapter : TypeAdapter<Map<Long, Int>>() {
 
 /** Local persistence codec, never installed in Retrofit or the canonical Gson singleton. */
 internal object CheckoutJournalJson {
-    private val fields = setOf("phase", "items", "expectedSubtotal", "cartId", "quote", "request", "orderId", "beforeOrderIds")
+    private val fields = setOf("phase", "items", "expectedSubtotal", "cartId", "quote", "request", "orderId", "paymentId", "beforeOrderIds")
     private val phases = setOf("NONE", "UNRESOLVED", "UPLOAD_PENDING", "QUANTITY_PENDING", "CART_REJECTED",
-        "UPLOAD_ACKNOWLEDGED", "CHECKOUT_PENDING", "CHECKOUT_ACKNOWLEDGED", "QUOTE_READY", "ORDER_PENDING", "ORDER_RETURNED", "ORDER_VERIFIED")
-    private val processing = setOf("CHECKOUT_PENDING", "CHECKOUT_ACKNOWLEDGED", "QUOTE_READY", "ORDER_PENDING", "ORDER_RETURNED", "ORDER_VERIFIED")
-    private val ordering = setOf("ORDER_PENDING", "ORDER_RETURNED", "ORDER_VERIFIED")
+        "UPLOAD_ACKNOWLEDGED", "CHECKOUT_PENDING", "CHECKOUT_ACKNOWLEDGED", "QUOTE_READY", "PAYMENT_PENDING", "ORDER_PENDING", "ORDER_RETURNED", "ORDER_VERIFIED")
+    private val processing = setOf("CHECKOUT_PENDING", "CHECKOUT_ACKNOWLEDGED", "QUOTE_READY", "PAYMENT_PENDING", "ORDER_PENDING", "ORDER_RETURNED", "ORDER_VERIFIED")
+    private val ordering = setOf("PAYMENT_PENDING", "ORDER_PENDING", "ORDER_RETURNED", "ORDER_VERIFIED")
 
     fun decode(json: String): CheckoutJournal {
         // Gson's object reader would otherwise overwrite duplicate fields. Inspect the original
@@ -97,6 +97,9 @@ internal object CheckoutJournalJson {
         require(items.all { (id, quantity) -> id > 0 && quantity > 0 }) { "Invalid journal product map" }
         require(journal.cartId == null || journal.cartId > 0) { "Invalid journal cart ID" }
         require(journal.orderId == null || journal.orderId > 0) { "Invalid journal order ID" }
+        require(journal.paymentId == null || journal.paymentId > 0) { "Invalid journal payment ID" }
+        require(journal.paymentId == null || journal.phase in setOf("PAYMENT_PENDING", "ORDER_VERIFIED")) { "Invalid journal payment reservation" }
+        if (journal.phase == "PAYMENT_PENDING") require(journal.paymentId != null && journal.orderId == null) { "Missing pending payment identity" }
         val beforeIds = checkNotNull(journal.beforeOrderIds) { "Missing previous order IDs" }
         require(beforeIds.all { it > 0 }) { "Invalid previous order ID" }
         require(journal.expectedSubtotal == null || journal.expectedSubtotal.signum() >= 0) { "Invalid journal subtotal" }

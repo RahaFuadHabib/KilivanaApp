@@ -115,8 +115,11 @@ val isolateDevelopmentBackend =
 // committed in Android resources.
 val mapboxAccessToken = providers.gradleProperty("kilivana.mapboxAccessToken")
     .orElse(providers.environmentVariable("MAPBOX_ACCESS_TOKEN"))
-    .orElse(localDevelopmentProperties.getProperty("kilivana.mapboxAccessToken"))
-    .orElse("")
+    .orElse(providers.provider {
+        localDevelopmentProperties.getProperty("kilivana.mapboxAccessToken")
+            ?: localDevelopmentProperties.getProperty("MAPBOX_ACCESS_TOKEN")
+            ?: ""
+    })
     .get()
 
 // Generate a short identifier from the debug backend URL.

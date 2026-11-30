@@ -23,6 +23,12 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.example.farmapp.data.model.AuthResponse
 import com.example.farmapp.data.remote.ApiClient
 import com.example.farmapp.farmerpurchases.FarmerSellerOrdersApi
@@ -69,7 +75,13 @@ internal fun FarmerShell(
     var farmsError by remember(auth.userId) { mutableStateOf<String?>(null) }
     var farmsMessage by remember(auth.userId) { mutableStateOf<String?>(null) }
     var products by remember { mutableStateOf<List<com.example.farmapp.data.model.FarmerProductResponse>>(emptyList()) }
+    var productsLoaded by remember { mutableStateOf(false) }
     var productsError by remember { mutableStateOf<String?>(null) }
+    fun acceptProducts(rows: List<com.example.farmapp.data.model.FarmerProductResponse>) {
+        products = rows
+        productsLoaded = true
+        productsError = null
+    }
     val productRefresh = remember { CropRefreshController() }
     val detailRefresh = remember { CropDetailRefreshController() }
     val loadingProducts = productRefresh.refreshing
@@ -135,7 +147,13 @@ internal fun FarmerShell(
     val orders = orderRefresh.orders
     val ordersError = orderRefresh.error
     val loadingOrders = orderRefresh.refreshing
-    val sellerOrderRefresh = remember { FarmerSellerOrdersRefreshController() }
+    val overviewSession = remember(auth.userId) { TokenManager.session.value }
+    val supplyOverview = remember(auth.userId) { FarmerOverviewCountController {
+        farmerOverviewSessionMatches(overviewSession, TokenManager.session.value)
+    } }
+    val supplyHistory = remember(auth.userId) { com.example.farmapp.farmerpurchases.FarmerCheckoutRepository(
+        ApiClient.buyerOrdersApi, TokenManager, overviewSession) }
+    val sellerOrderRefresh = remember(auth.userId) { FarmerSellerOrdersRefreshController() }
     val sellerOrdersApi = remember { ApiClient.authenticatedService(FarmerSellerOrdersApi::class.java) }
     val manager = remember(repository) { CropManagement(
         update = { id, request -> repository.update(id, request); Unit },
@@ -147,11 +165,11 @@ internal fun FarmerShell(
     suspend fun refreshOrders() { orderRefresh.refresh { repository.orders() } }
     suspend fun refreshSellerOrders() {
         sellerOrderRefresh.refresh {
-            FarmerSellerOrdersRepository(sellerOrdersApi, TokenManager, TokenManager.session.value).list()
+            FarmerSellerOrdersRepository(sellerOrdersApi, TokenManager, overviewSession).list()
         }
     }
     LaunchedEffect(destination, auth.userId, repository.canonical) {
-        if (repository.canonical && destination in setOf(FarmerDestination.ORDERS, FarmerDestination.HOME)) refreshSellerOrders()
+        if (repository.canonical && destination == FarmerDestination.ORDERS) refreshSellerOrders()
     }
     val selectedCrop = products.firstOrNull { it.productId == selectedCropId }
     val sellerOrders = orders?.let { cropOrders(it, auth.userId) }
@@ -167,7 +185,7 @@ internal fun FarmerShell(
                 managementBusy = true
                 scope.launch {
                     try {
-                        products = manager.confirmRemoval(id)
+                        acceptProducts(manager.confirmRemoval(id))
                         productsError = null
                         selectedCropId = null
                         showingCropOrders = false
@@ -190,11 +208,40 @@ internal fun FarmerShell(
                     loaded.map { if (it.productId == id) detail else it }
                 } else loaded
             },
-            onSuccess = { products = it; productsError = null; lifecycle.refreshed() },
+            onSuccess = { acceptProducts(it); lifecycle.refreshed() },
             onFailure = { productsError = productError(it) }
         )
     }
-    LaunchedEffect(auth.userId) { refreshProducts(); refreshOrders() }
+    suspend fun refreshOverview() = coroutineScope {
+        launch { refreshProducts() }
+        if (repository.canonical) {
+            launch { refreshSellerOrders() }
+            launch { supplyOverview.refresh {
+                supplyHistory.listOrders(overviewSession.auth!!.userId.toLong()).let { response ->
+                    if (!response.isSuccessful) {
+                        response.errorBody()?.close()
+                        throw FarmerOverviewReadFailure(response.code())
+                    }
+                    checkNotNull(response.body()).requireData().size
+                }
+            } }
+        } else launch { refreshOrders() }
+    }
+    val overviewLifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(destination, selectedCropId, trackingFrom, overviewLifecycle, auth.userId) {
+        if (destination == FarmerDestination.HOME && selectedCropId == null && trackingFrom == null) overviewLifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            // Only the visible, foreground dashboard polls; navigation and foreground re-entry refresh immediately.
+            while (isActive) {
+                // An in-flight shared read may finish after navigation; the next screen reuses it.
+                scope.launch { refreshOverview() }.join()
+                delay(30_000)
+            }
+        }
+    }
+    LaunchedEffect(auth.userId) {
+        if (destination != FarmerDestination.HOME) refreshProducts()
+        if (!repository.canonical) refreshOrders()
+    }
     val publish: () -> Unit = {
         if (!publishing && !cropPhotos.busy) {
             publishing = true
@@ -212,7 +259,7 @@ internal fun FarmerShell(
                         create = { repository.create(it).productId },
                         upload = { id, name -> repository.upload(id, kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { cropPhotos.storage.multipart(name) }); Unit },
                         mine = { repository.mine() })
-                    products = publisher.publish(original, cropPhotos.update) { publishMessage = it }
+                    acceptProducts(publisher.publish(original, cropPhotos.update) { publishMessage = it })
                     productsError = null
                     original.photos.forEach { cropPhotos.storage.delete(it) }
                     publishMessage = "Produce submitted to Admin for approval. It will appear in the marketplace after approval."
@@ -237,7 +284,7 @@ internal fun FarmerShell(
             publishing = true
             scope.launch {
                 try {
-                    products = repository.mine()
+                    acceptProducts(repository.mine())
                     productsError = null
                     val draft = cropPhotos.draft
                     val matches = products.filter { (draft.categoryId == null || it.categoryId == draft.categoryId) && it.name == draft.name.trim() && it.unit == draft.unit.label &&
@@ -334,8 +381,7 @@ internal fun FarmerShell(
                                     scope.launch {
                                         try {
                                             cropSave.save(selectedCrop, draft, onProducts = {
-                                                products = it
-                                                productsError = null
+                                                acceptProducts(it)
                                             }, validate = {
                                                 if (!categories.contains(draft.categoryId)) throw com.example.farmapp.repository.ProductFailure("Select an available backend category.")
                                             })
@@ -356,7 +402,7 @@ internal fun FarmerShell(
                                     scope.launch {
                                         try {
                                             lifecycle.execute(selectedCrop.productId, action,
-                                                onProducts = { products = it; productsError = null },
+                                                onProducts = { acceptProducts(it) },
                                                 onDeleted = { selectedCropId = null; showingCropOrders = false })
                                             managementMessage = lifecycle.message
                                             publishMessage = lifecycle.message
@@ -376,7 +422,10 @@ internal fun FarmerShell(
                         realSellerOrders = if (repository.canonical) sellerOrderRefresh.orders else null,
                         sellerOrdersLoading = sellerOrderRefresh.refreshing,
                         sellerOrdersError = sellerOrderRefresh.error,
-                        onRefreshSellerOrders = { scope.launch { refreshSellerOrders() } })
+                        onRefreshSellerOrders = { scope.launch { refreshSellerOrders() } },
+                        realSupplyCount = supplyOverview.count, suppliesLoading = supplyOverview.loading,
+                        suppliesError = supplyOverview.error, productsLoaded = productsLoaded,
+                        onRefreshOverview = { scope.launch { refreshOverview() } })
                     FarmerDestination.ORDERS -> if (repository.canonical) {
                         FarmerSellerOrdersScreen(sellerOrderRefresh.orders, sellerOrderRefresh.error,
                             sellerOrderRefresh.refreshing, contentModifier) { scope.launch { refreshSellerOrders() } }

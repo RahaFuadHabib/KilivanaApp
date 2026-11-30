@@ -54,36 +54,44 @@ private fun validFarmerDelivery(request: CheckoutQuoteRequest): Boolean = when (
 }
 
 @Composable internal fun FarmerTransactionPanel(controller: FarmerTransactionController,
-    items: Map<Long, Int>, selection: DeliverySelection?, autoStart: Boolean = false) {
+    items: Map<Long, Int>, selection: DeliverySelection?, autoStart: Boolean = false,
+    estimatedSubtotal: java.math.BigDecimal? = null) {
     val state by controller.state.collectAsStateWithLifecycle()
     var phone by remember(controller, state.record?.key) { mutableStateOf(state.record?.phoneNumber.orEmpty()) }
-    var confirmPayment by remember { mutableStateOf(false) }
-    val saved = state.record
-    val basketMatches = saved?.items == items
-    val deliveryMatches = selection == null || saved?.delivery == selection.toQuoteRequest()
-    val recordMatchesCurrentCheckout = basketMatches && deliveryMatches
+    var approval by remember { mutableStateOf<FarmerQuoteApproval?>(null) }
     var autoStartConsumed by remember { mutableStateOf(false) }
     var visitTransactionKey by remember { mutableStateOf<String?>(null) }
     // When arriving from the basket with items, auto-start a fresh quote if the previous transaction is done.
     // Key on record.phase so it fires when the phase transitions to CONFIRMED (e.g. after recover()).
     val recordPhase = state.record?.phase
-    LaunchedEffect(autoStart, selection, items, recordPhase, state.busy) {
-        if (autoStart && controller.enabled && !state.busy && validFarmerDelivery(selection) && items.isNotEmpty()) {
+    LaunchedEffect(autoStart, selection, items, recordPhase, state.busy, estimatedSubtotal) {
+        if (autoStart && controller.enabled && !state.busy && validFarmerDelivery(selection) && items.isNotEmpty() && estimatedSubtotal != null) {
             val savedRecord = controller.state.value.record
-            val basketChanged = savedRecord != null && savedRecord.items != items
-            val deliveryChanged = recordPhase == "QUOTE_READY" && savedRecord?.delivery != selection?.toQuoteRequest()
-            val newVisit = !autoStartConsumed
-            if (newVisit || recordPhase == null || basketChanged || deliveryChanged) {
-                val key = java.util.UUID.randomUUID().toString()
-                visitTransactionKey = key
-                autoStartConsumed = true
-                selection?.let { controller.prepare(items, it, key) }
+            if (savedRecord != null && savedRecord.phase !in setOf("QUOTE_READY", "CONFIRMED", "PAYMENT_FAILED", "PAYMENT_CANCELLED")) {
+                // Re-enter the existing operation; never replace an uncertain payment with a new visit.
+                if (!autoStartConsumed) {
+                    visitTransactionKey = savedRecord.key
+                    autoStartConsumed = true
+                    controller.recover()
+                }
+            } else {
+                val basketChanged = savedRecord != null && savedRecord.items != items
+                val deliveryChanged = recordPhase == "QUOTE_READY" && savedRecord?.delivery != selection?.toQuoteRequest()
+                if (!autoStartConsumed || recordPhase == null || basketChanged || deliveryChanged) {
+                    val key = java.util.UUID.randomUUID().toString()
+                    visitTransactionKey = key
+                    autoStartConsumed = true
+                    selection?.let { controller.prepare(items, it, estimatedSubtotal, transactionKey = key) }
+                }
             }
         }
     }
     val record = state.record?.takeIf {
-        recordMatchesCurrentCheckout && (!autoStart || visitTransactionKey != null && it.key == visitTransactionKey)
+        !autoStart || visitTransactionKey != null && it.key == visitTransactionKey
     }
+    val matchesBasket = record == null || record.items == items && selection?.toQuoteRequest() == record.delivery
+    val subtotalIssue = record?.let { farmerQuoteSubtotalIssue(it, items, estimatedSubtotal) }
+    fun refreshQuote() { if (matchesBasket) controller.refreshQuote(estimatedSubtotal) }
     // When autoStart is active (arrived from basket), hide the previous CONFIRMED transaction
     // so the user sees the fresh-start UI instead of the old "Payment confirmed" banner.
     val showFresh = autoStart && record?.phase == "CONFIRMED"
@@ -94,42 +102,49 @@ private fun validFarmerDelivery(request: CheckoutQuoteRequest): Boolean = when (
             }
         }
         if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = MessaGreen)
+        if (!matchesBasket) Text("An earlier checkout is saved for different products or delivery details. Resolve that checkout before paying for this cart.", color = ErrorRed)
         if (record == null || showFresh) {
             // ── Get delivery quote ───────────────────────────────────────
             OrderSection("Get delivery quote") {
-                Text("Choose a saved delivery address or an available pickup station. You can review the total before paying.", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
-                OrderPrimaryButton("Get delivery quote", { selection?.let { controller.prepare(items, it) } },
-                    controller.enabled && !state.busy && validFarmerDelivery(selection) && items.isNotEmpty())
+                Text("Choose a saved delivery address or an available pickup station before requesting a quote. You can review the total before paying.", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+                OrderPrimaryButton("Get delivery quote", { selection?.let { controller.prepare(items, it, estimatedSubtotal) } },
+                    controller.enabled && validFarmerDelivery(selection) && items.isNotEmpty() && estimatedSubtotal != null)
             }
         } else {
             // ── Quote summary card ───────────────────────────────────────
             record.quote?.let { quote ->
-                OrderSection("Order summary") {
+                OrderSection(if (matchesBasket && subtotalIssue == null) "Order summary" else "Earlier or mismatched checkout � payment blocked") {
+                    subtotalIssue?.let { Text(it, color = ErrorRed) }
+                    estimatedSubtotal?.let { Text("Current cart items: ${farmerQuoteMoney(it)}", style = MaterialTheme.typography.bodyMedium) }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Items", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
-                        Text("KES ${quote.subtotal.stripTrailingZeros()}", style = MaterialTheme.typography.bodyMedium)
+                        Text("Items subtotal", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+                        Text(farmerQuoteMoney(quote.subtotal), style = MaterialTheme.typography.bodyMedium)
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Delivery", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
-                        Text("KES ${quote.deliveryFee.stripTrailingZeros()}", style = MaterialTheme.typography.bodyMedium)
+                        Text("Delivery fee", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+                        Text(farmerQuoteMoney(quote.deliveryFee), style = MaterialTheme.typography.bodyMedium)
                     }
                     HorizontalDivider(color = Color(0xFFDCE3E0))
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Text("Total", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                        Text("KES ${quote.total.stripTrailingZeros()}", style = MaterialTheme.typography.titleMedium, color = com.example.farmapp.orders.OrderGreen, fontWeight = FontWeight.Bold)
+                        Text(farmerQuoteMoney(quote.total), style = MaterialTheme.typography.titleMedium, color = com.example.farmapp.orders.OrderGreen, fontWeight = FontWeight.Bold)
                     }
-                    if (quote.cartId == null && quote.items == null)
-                        Text("The final order will be checked against this quote after payment succeeds.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                    if (record.estimatedSubtotal != null && record.estimatedSubtotal.compareTo(quote.subtotal) != 0)
+                        Text("Items changed from your cart estimate of ${farmerQuoteMoney(record.estimatedSubtotal)} to ${farmerQuoteMoney(quote.subtotal)}. Review this change and the final total before approving payment.", color = ErrorRed)
+                    if (quote.cartId == null || quote.items == null)
+                        Text("This saved quote has no complete product verification. Payment approval requires a fresh verified quote.", color = ErrorRed)
+                    if (record.phase == "QUOTE_READY" && record.estimatedSubtotal == null)
+                        Text("Request a fresh quote to review this cart's estimate and final total before payment.", color = ErrorRed)
                 }
             }
 
             // ── Phase-specific status card ───────────────────────────────
             val statusCard = when (record.phase) {
                 "QUOTE_READY" -> FarmerStatusCard(AmberSurface, AmberIcon, Icons.Default.PhoneAndroid, "Ready to pay", "Review the quote above. The purchase order will be created only after M-Pesa confirms payment.")
-                "ORDER_PENDING" -> FarmerStatusCard(AmberSurface, AmberIcon, Icons.Default.Refresh, "Checking checkout…", "Waiting for the backend payment result. No order exists yet.", spinner = true)
-                "PAYMENT_PENDING" -> if (record.paymentId != null)
-                    FarmerStatusCard(AmberSurface, AmberIcon, Icons.Default.PhoneAndroid, "Awaiting M-Pesa confirmation", "Enter your PIN on your phone. Your order will appear after payment succeeds.", spinner = true)
-                else FarmerStatusCard(AmberSurface, AmberIcon, Icons.Default.Refresh, "Checking checkout request", "No payment ID was received. No payment prompt was retried; check My purchases for an order before continuing.")
+                "ORDER_PENDING" -> FarmerStatusCard(AmberSurface, AmberIcon, Icons.Default.Refresh, "Checking checkout…", "The checkout result is unresolved. Refresh its status before another submission.", spinner = true)
+                "PAYMENT_PENDING" -> if (record.paymentId == null)
+                    FarmerStatusCard(AmberSurface, AmberIcon, Icons.Default.Refresh, "Checkout result unverified", "The request may have reached the server. Check its status before requesting another payment.", spinner = true)
+                else FarmerStatusCard(AmberSurface, AmberIcon, Icons.Default.PhoneAndroid, "Awaiting M-Pesa confirmation", "Your acknowledged payment is pending. Check its status before another payment.", spinner = true)
                 "PAYMENT_FAILED" -> FarmerStatusCard(DangerSurface, ErrorRed, Icons.Default.Cancel, "Payment was unsuccessful", "No purchase order was created. Request a fresh quote to try again.")
                 "PAYMENT_CANCELLED" -> FarmerStatusCard(CancelledSurface, CancelledText, Icons.Default.Cancel, "Payment cancelled", "No purchase order was created. Request a fresh quote to try again.")
                 "CONFIRMED" -> FarmerStatusCard(SuccessSurface, com.example.farmapp.buyers.ui.theme.Green600, Icons.Default.CheckCircle, "Payment confirmed", "Your purchase has been paid. Purchase order #${record.orderId}.")
@@ -153,12 +168,12 @@ private fun validFarmerDelivery(request: CheckoutQuoteRequest): Boolean = when (
                             colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = MessaGreen))
                         if (phone.isNotBlank() && runCatching { com.example.farmapp.payments.mpesaPhone(phone) }.isFailure)
                             Text("Enter a valid Kenyan mobile number.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                        OrderPrimaryButton("Pay with M-Pesa", { confirmPayment = true },
-                            controller.enabled && !state.busy && validFarmerDelivery(record.delivery) && runCatching { com.example.farmapp.payments.mpesaPhone(phone) }.isSuccess)
-                        TextButton(onClick = controller::refreshQuote, enabled = !state.busy, modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("Request a new quote") }
+                        OrderPrimaryButton("Pay with M-Pesa", { approval = runCatching { FarmerQuoteApproval.reviewed(record, items, checkNotNull(selection).toQuoteRequest()) }.getOrNull() },
+                            controller.enabled && !state.busy && matchesBasket && subtotalIssue == null && record.estimatedSubtotal != null && record.quote?.cartId != null && record.quote.items != null && validFarmerDelivery(record.delivery) && runCatching { com.example.farmapp.payments.mpesaPhone(phone) }.isSuccess)
+                        TextButton(onClick = ::refreshQuote, enabled = !state.busy && matchesBasket, modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("Request a new quote") }
                     }
                 }
-                "PAYMENT_FAILED", "PAYMENT_CANCELLED" -> OrderPrimaryButton("Request a new quote", controller::refreshQuote, controller.enabled && !state.busy)
+                "PAYMENT_FAILED", "PAYMENT_CANCELLED" -> OrderPrimaryButton("Request a new quote", ::refreshQuote, controller.enabled && !state.busy && matchesBasket)
                 "CONFIRMED" -> {
                     // Receipt / amount details card
                     Surface(shape = RoundedCornerShape(14.dp), color = NeutralSurface, shadowElevation = 2.dp, modifier = Modifier.fillMaxWidth()) {
@@ -220,11 +235,14 @@ private fun validFarmerDelivery(request: CheckoutQuoteRequest): Boolean = when (
             }
         }
     }
-    if (confirmPayment) AlertDialog(onDismissRequest = { confirmPayment = false }, title = { Text("Confirm payment") },
-        text = { Text("Send an M-Pesa prompt for KES ${record?.quote?.total?.stripTrailingZeros()} to ${runCatching { com.example.farmapp.payments.mpesaPhone(phone) }.getOrDefault("")}? The order is created only after successful payment.") },
-        confirmButton = { TextButton(onClick = { confirmPayment = false; controller.submitOrder(phone) }) { Text("Send prompt") } },
-        dismissButton = { TextButton(onClick = { confirmPayment = false }) { Text("Cancel") } })
+    approval?.let { reviewed -> AlertDialog(onDismissRequest = { approval = null }, title = { Text("Approve ${farmerQuoteMoney(reviewed.quote.total)} payment") },
+        text = { Text("Items subtotal ${farmerQuoteMoney(reviewed.quote.subtotal)}\nDelivery fee ${farmerQuoteMoney(reviewed.quote.deliveryFee)}\nFinal payable amount ${farmerQuoteMoney(reviewed.quote.total)}\nSend an M-Pesa prompt to the entered phone number?") },
+        confirmButton = { TextButton(enabled = !state.busy && matchesBasket && subtotalIssue == null && reviewed.items == items && reviewed.quote == record?.quote && reviewed.checkoutKey == record?.key,
+            onClick = { approval = null; controller.submitOrder(phone, reviewed) }) { Text("Approve and send prompt") } },
+        dismissButton = { TextButton(onClick = { approval = null }) { Text("Cancel") } }) }
 }
+
+internal fun farmerQuoteMoney(amount: java.math.BigDecimal) = "KES " + amount.setScale(maxOf(2, amount.scale())).toPlainString()
 
 private data class FarmerStatusCard(val bg: Color, val tint: Color, val icon: ImageVector, val title: String, val body: String, val spinner: Boolean = false)
 

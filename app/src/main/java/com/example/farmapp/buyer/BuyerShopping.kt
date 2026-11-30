@@ -25,6 +25,8 @@ internal data class BuyerSelection(val saved: Set<Long> = emptySet(), val cart: 
 internal interface BuyerSelectionStore {
     fun read(): BuyerSelection
     fun write(value: BuyerSelection)
+    fun captureCheckout(key: String, items: Map<Long, Int>) { error("Checkout cart persistence unavailable") }
+    fun completeCheckout(orderId: Long, key: String, items: Map<Long, Int>): BuyerSelection = error("Checkout cart persistence unavailable")
 }
 internal interface BuyerCatalog {
     suspend fun page(session: SessionSnapshot, query: String, category: Long?, page: Int): Pair<List<CanonicalFarmerProduct>, Boolean>
@@ -186,6 +188,21 @@ internal class BuyerShoppingController(
         save(mutable.value.selection.copy(cart = mutable.value.selection.cart + (id to quantity)))
     }
     fun remove(id: Long) = edit { save(mutable.value.selection.copy(cart = mutable.value.selection.cart - id)) }
+    fun captureCheckout(key: String, items: Map<Long, Int>): Boolean = try {
+        current(); persistence.captureCheckout(key, items); true
+    } catch (_: Exception) {
+        mutable.update { it.copy(notice = "Your checkout selection could not be saved. Review your cart and retry.") }; false
+    }
+    fun completeCheckout(orderId: Long, key: String, items: Map<Long, Int>) {
+        current()
+        try {
+            val selection = persistence.completeCheckout(orderId, key, items)
+            mutable.update { it.copy(selection = selection) }
+        } catch (failure: Exception) {
+            mutable.update { it.copy(notice = "Order confirmed, but cart cleanup could not be saved. Check checkout status to retry; your selection was retained.") }
+            throw failure
+        }
+    }
     fun clearCart() = edit { save(mutable.value.selection.copy(cart = emptyMap())) }
     fun dismissNotice() { mutable.update { it.copy(notice = null) } }
 }

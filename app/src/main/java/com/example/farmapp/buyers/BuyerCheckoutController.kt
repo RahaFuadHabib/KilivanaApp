@@ -50,10 +50,18 @@ internal class BrianCheckoutController(api:BrianCheckoutApi,orders:BuyerOrdersAp
     private val delegate=com.example.farmapp.checkout.CheckoutController(
         BuyerCheckoutRepository(api,orders,sessions,expected,marketplace),BuyerCheckoutContract,sessions,expected,
         com.example.farmapp.checkout.BuyerPurchaserPolicy,disk,scope,now)
+    private var cart: com.example.farmapp.buyer.BuyerShoppingController? = null
+    fun bindCart(shopping: com.example.farmapp.buyer.BuyerShoppingController) {
+        cart = shopping
+        delegate.observePaidOrders { id, key, items -> shopping.completeCheckout(id, key, items) }
+    }
     val state=delegate.state
     fun matchesCart(items:Map<Long,Int>)=delegate.matchesCart(items)
     fun prepare(items:Map<Long,Int>,subtotal:BigDecimal,request:DeliveryQuoteRequest)=delegate.prepare(items,subtotal,request)
-    fun create(items:Map<Long,Int>,quoteId:String,phone:String)=delegate.create(items,quoteId,phone)
+    fun create(items:Map<Long,Int>,quoteId:String,phone:String) {
+        if (cart?.captureCheckout(quoteId, items) == false) return
+        delegate.create(items,quoteId,phone)
+    }
     fun resetJournal()=delegate.resetJournal()
     fun consumeJustCreated()=delegate.consumeJustCreated()
     fun startNewBasket()=delegate.startNewBasket()

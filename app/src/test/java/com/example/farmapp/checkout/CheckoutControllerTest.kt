@@ -36,6 +36,7 @@ class CheckoutControllerTest {
         val calls=mutableListOf<String>()
         var refreshedPrice: BigDecimal? = null
         var priceReads=0
+        var confirmedPaymentOrder:Long?=null
         var processing=false
         var cartId=10L
         var interrupt:String?=null
@@ -55,7 +56,8 @@ class CheckoutControllerTest {
         }
         private fun metadata()=JsonParser.parseString("""{"id":$cartId,"buyerId":42,"status":"${if(processing)"CHECKOUT_PROCESSING" else "ACTIVE"}"}""").asJsonObject
         private fun<T> response(data:T)=Response.success(CanonicalApiResponse(true,data=data))
-        val repository=object:CheckoutRepository<JsonObject,JsonElement,BuyerOrderDto>{
+        val repository=object:CheckoutRepository<JsonObject,BuyerStkResponse,BuyerOrderDto>{
+            override suspend fun confirmedPaymentOrderId(paymentId:Long,total:BigDecimal):Long? { assertEquals(501L,paymentId); assertEquals(quote.total,total); return confirmedPaymentOrder }
             override suspend fun refreshedSubtotal(items:Map<Long,Int>):BigDecimal? { priceReads++;return refreshedPrice }
 
             override suspend fun readCart(purchaserId:Long):Response<CanonicalApiResponse<JsonObject>>{record("cart");assertEquals(42,purchaserId);return response(metadata())}
@@ -71,8 +73,8 @@ class CheckoutControllerTest {
                 record("quote");assertEquals(quote.deliveryMethod,request.deliveryMethod);assertEquals(quote.addressId,request.addressId)
                 assertEquals(quote.pickupStationId,request.pickupStationId);return response(quote)
             }
-            override suspend fun createOrder(quoteId:String,phoneNumber:String):Response<CanonicalApiResponse<JsonElement>>{
-                record("create");assertEquals("q1",quoteId);assertEquals("254712345678",phoneNumber);return response<JsonElement>(JsonPrimitive(105))
+            override suspend fun createOrder(quoteId:String,phoneNumber:String):Response<CanonicalApiResponse<BuyerStkResponse>>{
+                record("create");assertEquals("q1",quoteId);assertEquals("254712345678",phoneNumber);return response(BuyerStkResponse(orderId=105))
             }
             override suspend fun listOrders(purchaserId:Long):Response<CanonicalApiResponse<List<BuyerOrderDto>>>{record("orders");assertEquals(42,purchaserId);return response(orders)}
             override suspend fun readOrder(orderId:Long):Response<CanonicalApiResponse<BuyerOrderDto>>{record("order");assertEquals(105,orderId);return response(order)}
@@ -85,6 +87,69 @@ class CheckoutControllerTest {
     }
     private fun scenario(role:String="BUYER",block:Fixture.()->Unit)=runBlocking {val f=Fixture(role);try{f.block()}finally{f.scope.cancel()}}
 
+    @Test fun buyerAsyncPendingSurvivesRestartAndCannotClearOrResetCart()=scenario {
+        seed(CheckoutJournal(phase="PAYMENT_PENDING",items=items,expectedSubtotal=subtotal,cartId=10,quote=quote,request=door,paymentId=501))
+        val restarted=controller()
+        var completions=0
+        restarted.observePaidOrders { _,_,_->completions++ }
+        restarted.recover(); restarted.resetJournal()
+        assertEquals("PAYMENT_PENDING",journal().phase)
+        assertEquals(501L,journal().paymentId)
+        assertEquals(0,completions)
+        assertFalse(runBlocking { restarted.reconcilePaidAsyncOrder() })
+        assertEquals(0,completions)
+    }
+    @Test fun buyerAsyncCompletionRequiresExactPaidOrderLinkAndVerifiedBasket()=scenario {
+        seed(CheckoutJournal(phase="PAYMENT_PENDING",items=items,expectedSubtotal=subtotal,cartId=10,quote=quote,request=door,paymentId=501))
+        val restarted=controller()
+        var completions=0
+        restarted.observePaidOrders { id,key,purchased ->
+            assertEquals(105L,id);assertEquals("q1",key);assertEquals(items,purchased);completions++
+        }
+        orders=listOf(order.copy(paymentStatus="paid"))
+        assertFalse(runBlocking { restarted.reconcilePaidAsyncOrder() }); assertEquals(0,completions)
+        confirmedPaymentOrder=105; order=order.copy(paymentStatus="paid")
+        assertTrue(runBlocking { restarted.reconcilePaidAsyncOrder() }); assertEquals(1,completions)
+        assertFalse(runBlocking { restarted.reconcilePaidAsyncOrder() }); assertEquals(1,completions)
+        assertEquals(501L,journal().paymentId)
+        assertFalse(calls.contains("create"))
+    }
+    @Test fun buyerCartCompletionRunsOnlyForVerifiedPaidKnownOrder()=scenario {
+        prepare(); create()
+        var completions=0
+        controller.observePaidOrders { id, key, purchased ->
+            assertEquals(105L,id); assertEquals("q1",key); assertEquals(items,purchased); completions++
+        }
+        controller.recover(); assertEquals(0,completions)
+        assertEquals(105L,journal().orderId)
+        order=order.copy(paymentStatus="paid")
+        controller.recover(); assertEquals(1,completions)
+        assertEquals("ORDER_VERIFIED",journal().phase)
+    }
+    @Test fun buyerFailedOrderDoesNotCompleteCart()=scenario {
+        prepare(); create()
+        var completions=0
+        controller.observePaidOrders { _,_,_->completions++ }
+        order=order.copy(status="cancelled",paymentStatus="failed")
+        controller.recover(); assertEquals(0,completions)
+    }
+    @Test fun buyerUnknownOrderCannotTriggerCartCleanupBySimilarity()=scenario {
+        prepare(); interrupt="create"; create()
+        var completions=0
+        controller.observePaidOrders { _,_,_->completions++ }
+        orders=listOf(order.copy(paymentStatus="paid"))
+        interrupt=null; controller.recover()
+        assertEquals(0,completions); assertEquals("ORDER_PENDING",journal().phase)
+        assertNull(journal().orderId)
+    }
+    @Test fun buyerCartStorageFailureRetainsOrderForSafeRetry()=scenario {
+        prepare(); create(); order=order.copy(paymentStatus="paid")
+        var fail=true; var completions=0
+        controller.observePaidOrders { _,_,_-> if(fail) error("Synthetic storage failure") else completions++ }
+        controller.recover(); assertEquals(105L,journal().orderId); assertEquals(0,completions)
+        fail=false; controller.recover(); assertEquals(1,completions)
+        assertEquals(1,calls.count { it=="create" })
+    }
     @Test fun successfulSharedCheckoutReservesBeforeWritesAndPublishesTheVerifiedBuyerOrder()=scenario {
         prepare();assertNull(controller.state.value.order);assertEquals("QUOTE_READY",journal().phase)
         create()

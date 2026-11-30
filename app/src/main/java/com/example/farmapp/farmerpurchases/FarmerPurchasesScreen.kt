@@ -125,6 +125,9 @@ internal class FarmerPurchasesModel(application: Application) : AndroidViewModel
                     colors = FilterChipDefaults.filterChipColors(selectedContainerColor = OrderGreen, selectedLabelColor = Color.White))
             }
         }
+        if (transactions?.enabled == true && transactionState?.record != null)
+            TextButton(onClick = { page = "transaction" }, enabled = !state.busy,
+                modifier = Modifier.padding(horizontal = 16.dp)) { Text("Resume checkout") }
         if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         state.notice?.let {
             Surface(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
@@ -228,13 +231,15 @@ internal class FarmerPurchasesModel(application: Application) : AndroidViewModel
                             Text("Choose a saved delivery address or an available pickup station before requesting a quote or creating an order.",
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                         }
-                        if (transactions?.enabled == true) FarmerTransactionPanel(transactions, state.items, state.selection, autoStart = true)
+                        if (transactions?.enabled == true) FarmerTransactionPanel(transactions, state.items, state.selection, autoStart = true, estimatedSubtotal = estimatedItems)
                         else {
                             OrderPrimaryButton("Get delivery quote", {}, false)
                             OrderPrimaryButton("Create purchase order", {}, false)
                         }
                     }
                 }
+            } else if (page == "transaction" && transactions?.enabled == true) {
+                item { FarmerTransactionPanel(transactions, state.items, state.selection, estimatedSubtotal = estimatedItems) }
             } else if (page == "history") {
                 item {
                     OrderSection {

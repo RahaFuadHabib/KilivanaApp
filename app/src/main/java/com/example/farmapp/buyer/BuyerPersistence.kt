@@ -32,10 +32,31 @@ internal class BuyerPreferences(context: Context, origin: String, userId: String
             if (fields.size == 2 && id != null && id > 0 && qty != null && qty > 0) id to qty else null
         }.take(100).toMap()
     )
-    override fun write(value: BuyerSelection) {
+    // Local map keys are JSON strings; do not use the strict API numeric adapters here.
+    private val completionJson = com.google.gson.Gson()
+    private fun completion(): BuyerCartCompletion = preferences.getString("checkout-cart-completion", null)?.let {
+        completionJson.fromJson(it, BuyerCartCompletion::class.java)
+    } ?: BuyerCartCompletion()
+    private fun commit(value: BuyerSelection, completion: BuyerCartCompletion) {
         check(preferences.edit().putStringSet("saved", value.saved.map { it.toString() }.toSet())
-            .putStringSet("cart", value.cart.map { (id, qty) -> "$id:$qty" }.toSet()).commit())
+            .putStringSet("cart", value.cart.map { (id, qty) -> "$id:$qty" }.toSet())
+            .putString("checkout-cart-completion", completionJson.toJson(completion)).commit())
     }
+    @Synchronized override fun write(value: BuyerSelection) {
+        commit(value, completion().edited(read().cart, value.cart))
+    }
+    @Synchronized override fun captureCheckout(key: String, items: Map<Long, Int>) {
+        val selection = read()
+        commit(selection, completion().capture(key, selection.cart, items))
+    }
+    @Synchronized override fun completeCheckout(orderId: Long, key: String, items: Map<Long, Int>): BuyerSelection {
+        val selection = read()
+        val ledger = completion()
+        if (orderId in ledger.completed) return selection
+        val (cart, updated) = ledger.complete(orderId, key, selection.cart, items)
+        return selection.copy(cart = cart).also { commit(it, updated) }
+    }
+
 }
 
 internal class BuyerShoppingModel(context: Context) : ViewModel() {

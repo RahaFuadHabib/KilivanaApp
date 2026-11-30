@@ -55,6 +55,7 @@ class BrianCheckoutControllerTest {
             assertEquals(10,cartId);assertEquals(7,productId)
             return Response.success(CanonicalApiResponse(true))
         }
+        override suspend fun clear(cartId:Long,session:SessionSnapshot):Response<CanonicalApiResponse<Unit>> = error("Unexpected cart clear")
         override suspend fun checkout(session:SessionSnapshot):Response<CanonicalApiResponse<Unit>> {
             starts++;processing=true;return Response.success(CanonicalApiResponse(true))
         }
@@ -65,11 +66,11 @@ class BrianCheckoutControllerTest {
             quotes++;assertEquals(DeliveryQuoteRequest("DOOR_DELIVERY",8),request)
             return Response.success(CanonicalApiResponse(true,data=quote))
         }
-        override suspend fun order(request:QuoteOrderRequest,session:SessionSnapshot):Response<CanonicalApiResponse<JsonElement>> {
+        override suspend fun order(request:QuoteOrderRequest,session:SessionSnapshot):Response<CanonicalApiResponse<BuyerStkResponse>> {
             creates++;assertEquals(QuoteOrderRequest("synthetic-quote","254712345678"),request)
             if(orderTimeout)throw java.net.SocketTimeoutException()
             if(orderReject!=0)return Response.error(orderReject,"synthetic order rejection".toResponseBody())
-            return Response.success(CanonicalApiResponse(true,data=JsonPrimitive(105)))
+            return Response.success(CanonicalApiResponse(true,data=BuyerStkResponse(orderId=105)))
         }
     }
     private class Fixture {

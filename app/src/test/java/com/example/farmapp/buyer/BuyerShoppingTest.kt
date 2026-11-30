@@ -17,7 +17,15 @@ class BuyerShoppingTest {
     private class Memory(var value: BuyerSelection = BuyerSelection()) : BuyerSelectionStore {
         var fail = false
         override fun read() = value
-        override fun write(value: BuyerSelection) { check(!fail); this.value = value }
+        private var ledger = BuyerCartCompletion()
+        override fun write(value: BuyerSelection) { check(!fail); ledger = ledger.edited(this.value.cart, value.cart); this.value = value }
+        override fun captureCheckout(key: String, items: Map<Long, Int>) { check(!fail); ledger = ledger.capture(key, value.cart, items) }
+        override fun completeCheckout(orderId: Long, key: String, items: Map<Long, Int>): BuyerSelection {
+            check(!fail)
+            val (cart, updated) = ledger.complete(orderId, key, value.cart, items)
+            ledger = updated
+            return value.copy(cart=cart).also { value=it }
+        }
     }
     private inner class Catalog : BuyerCatalog {
         var row = product()
@@ -41,6 +49,40 @@ class BuyerShoppingTest {
     private fun store() = signedInStore(supplierAuth().copy(role = "BUYER"))
     private fun rejects(action: () -> Unit) { try { action(); fail("Expected invalid quantity") } catch (_: IllegalStateException) { } }
 
+    @Test fun confirmedCartCleanupUpdatesVisibleStateAndSurvivesRefreshAndRestart() {
+        val scope=CoroutineScope(SupervisorJob()+Dispatchers.Unconfined)
+        try {
+            val sessions=store(); val disk=Memory(); val catalog=Catalog()
+            val shopping=BuyerShoppingController(catalog,sessions,sessions.session.value,disk,scope)
+            shopping.start(); shopping.add(catalog.row,2); shopping.toggleSaved(7)
+            assertTrue(shopping.captureCheckout("quote",mapOf(7L to 2)))
+            shopping.completeCheckout(105,"quote",mapOf(7L to 2))
+            assertTrue(shopping.state.value.selection.cart.isEmpty())
+            assertEquals(0,shopping.state.value.selection.cart.values.sum())
+            shopping.refreshSelections(); assertTrue(shopping.state.value.selection.cart.isEmpty())
+            val restarted=BuyerShoppingController(catalog,sessions,sessions.session.value,disk,scope)
+            restarted.start(); assertTrue(restarted.state.value.selection.cart.isEmpty())
+            assertEquals(setOf(7L),restarted.state.value.selection.saved)
+            restarted.add(catalog.row,2)
+            restarted.completeCheckout(105,"quote",mapOf(7L to 2))
+            assertEquals(mapOf(7L to 2),restarted.state.value.selection.cart)
+        } finally { scope.cancel() }
+    }
+    @Test fun cartCleanupStorageFailureKeepsVisibleSelectionAndCanRetry() {
+        val scope=CoroutineScope(SupervisorJob()+Dispatchers.Unconfined)
+        try {
+            val sessions=store(); val disk=Memory(); val catalog=Catalog()
+            val shopping=BuyerShoppingController(catalog,sessions,sessions.session.value,disk,scope)
+            shopping.start(); shopping.add(catalog.row,2)
+            assertTrue(shopping.captureCheckout("quote",mapOf(7L to 2)))
+            disk.fail=true
+            rejects { shopping.completeCheckout(105,"quote",mapOf(7L to 2)) }
+            assertEquals(mapOf(7L to 2),shopping.state.value.selection.cart)
+            assertNotNull(shopping.state.value.notice)
+            disk.fail=false; shopping.completeCheckout(105,"quote",mapOf(7L to 2))
+            assertTrue(shopping.state.value.selection.cart.isEmpty())
+        } finally { scope.cancel() }
+    }
     @Test fun exactMoneyMinimumAvailableStockAndLoadedSorting() {
         val row = product()
         assertEquals(BigDecimal("251.14"), buyerLineTotal(row, 2))

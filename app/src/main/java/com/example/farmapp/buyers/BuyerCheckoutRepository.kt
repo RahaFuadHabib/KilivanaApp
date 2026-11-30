@@ -97,6 +97,14 @@ internal class BuyerCheckoutRepository(
         require(orderId > 0)
         orders.order(orderId, session)
     }
+    override suspend fun confirmedPaymentOrderId(paymentId: Long, total: java.math.BigDecimal): Long? {
+        val response = call(CheckoutOperation.READ_ORDERS) { orders.payment(paymentId, it) }
+        if (!response.isSuccessful) return null
+        val payment = response.body()?.data ?: return null
+        return payment.orderId?.takeIf { it > 0 && payment.id == paymentId &&
+            com.example.farmapp.payments.paymentOutcome(payment.status) == "confirmed" && payment.amount?.compareTo(total) == 0 }
+    }
+
 
     override suspend fun readPayment(paymentId: Long) = call(CheckoutOperation.READ_PAYMENTS) { session ->
         require(paymentId > 0)

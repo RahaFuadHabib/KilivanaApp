@@ -16,7 +16,7 @@ import java.util.UUID
 
 internal data class FarmerPreparedCart(val id: Long, val buyerId: Long, val status: String)
 internal data class FarmerQuoteRequest(val deliveryMethod: String, val addressId: Long?, val pickupLocation: String?,
-    val pickupStationId: Long?)
+    val pickupStationId: Long?, val cartId: Long? = null)
 internal data class FarmerQuoteOrder(val quoteId: String, val phoneNumber: String?) {
     override fun toString() = "FarmerQuoteOrder(redacted)"
 }
@@ -34,7 +34,31 @@ internal data class FarmerTransactionRecord(val key: String,
     val phase: String = "PREPARING", val quote: CheckoutQuote? = null, val orderId: Long? = null,
     val paymentKey: String? = null, val paymentId: Long? = null, val quoteRequestId: String? = null, val cartId: Long? = null,
     val phoneNumber: String? = null, val beforeOrderIds: Set<Long>? = emptySet(),
-    val expectedSubtotal: java.math.BigDecimal? = null)
+    val estimatedSubtotal: java.math.BigDecimal? = null, val expectedSubtotal: java.math.BigDecimal? = null)
+
+/** Immutable values shown in the payment confirmation, bound to one checkout and basket. */
+internal data class FarmerQuoteApproval(val checkoutKey: String, val quote: CheckoutQuote,
+    val items: Map<Long, Int>, val delivery: CheckoutQuoteRequest) {
+    companion object {
+        fun reviewed(record: FarmerTransactionRecord, items: Map<Long, Int>, delivery: CheckoutQuoteRequest): FarmerQuoteApproval {
+            require(record.phase == "QUOTE_READY" && record.items == items && record.delivery == delivery)
+            require(farmerQuoteSubtotalIssue(record, items, record.estimatedSubtotal) == null)
+            return FarmerQuoteApproval(record.key, checkNotNull(record.quote).copy(items = record.quote.items?.toList()), items.toMap(), delivery)
+        }
+    }
+}
+/** Price disagreement is a blocker, not an amount the confirmation dialog can override. */
+internal fun farmerQuoteSubtotalIssue(record: FarmerTransactionRecord, items: Map<Long, Int>, subtotal: java.math.BigDecimal?): String? {
+    if (record.items != items) return "This saved checkout belongs to different products. Your current cart was retained; resolve the earlier checkout before paying."
+    if (subtotal == null) return "Refresh product prices before approving this quote. No new payment was requested."
+    val quote = record.quote ?: return "A verified delivery quote is required before payment."
+    val baselines = listOfNotNull(subtotal, record.estimatedSubtotal, record.expectedSubtotal)
+    val mismatch = baselines.firstOrNull { it.compareTo(quote.subtotal) != 0 }
+    return mismatch?.let {
+        "Items subtotal mismatch: selected products KES ${it.toPlainString()}, backend quote KES ${quote.subtotal.toPlainString()}. Payment is blocked. Refresh product prices and reconcile the quoted cart; the server quote was not overridden."
+    }
+}
+
 internal interface FarmerTransactionStore {
     fun read(): FarmerTransactionRecord?
     fun write(record: FarmerTransactionRecord)
@@ -49,6 +73,7 @@ internal class FarmerTransactionController(private val api: FarmerTransactionApi
     private val scope: CoroutineScope, val enabled: Boolean, private val pollMs: Long = 5000,
     private val now: () -> Instant = Instant::now,
     private val reportFailure: (Throwable) -> Unit = {},
+    private val paymentAllowed: () -> Boolean = BuyerMpesaEnvironment::ready,
     private val serverCart: FarmerCartRepository? = null,
     private val marketplace: MarketplaceRepository? = null) {
     private val mutable = MutableStateFlow(FarmerTransactionState())
@@ -127,13 +152,11 @@ internal class FarmerTransactionController(private val api: FarmerTransactionApi
         catch (_: Exception) { throw ClientValidation("The delivery quote did not match the selected delivery details, totals, or expiry.") }
         val hasCartId = quote.cartId != null
         val hasItems = quote.items != null
-        if (hasCartId != hasItems) throw ClientValidation("The delivery quote returned partial cart evidence; it must return both cartId and priced item lines, or neither.")
+        if (!hasCartId || !hasItems) throw ClientValidation("The backend quote must include its cart ID and priced product lines before payment can be approved. No payment was requested.")
         if (hasCartId) try { verifyQuotedBasket(quote, cartId, items) }
         catch (_: Exception) { throw ClientValidation("The quoted cart or priced item lines did not match the saved basket. No purchase order was created.") }
-        state.value.record?.expectedSubtotal?.let { expectedSubtotal ->
-            if (quote.subtotal.compareTo(expectedSubtotal) != 0)
-                throw ClientValidation("The server cart total differs from the current Supplier product prices. Refresh the basket and request a new quote; no payment prompt was sent.")
-        }
+        val record = checkNotNull(state.value.record)
+        farmerQuoteSubtotalIssue(record.copy(quote = quote), items, record.estimatedSubtotal)?.let { throw ClientValidation(it) }
         return quote
     }
     private fun run(action: suspend () -> Unit) {
@@ -160,16 +183,31 @@ internal class FarmerTransactionController(private val api: FarmerTransactionApi
             finally { mutable.update { it.copy(busy = false) } }
         }
     }
-    fun prepare(items: Map<Long, Int>, delivery: DeliverySelection, transactionKey: String = UUID.randomUUID().toString()) = run {
+    fun prepare(items: Map<Long, Int>, delivery: DeliverySelection, estimatedSubtotal: java.math.BigDecimal? = null,
+        transactionKey: String = UUID.randomUUID().toString()) = run {
+        check(state.value.record == null || state.value.record?.phase in setOf("QUOTE_READY", "CONFIRMED", "PAYMENT_FAILED", "PAYMENT_CANCELLED")) { "Recover saved checkout first" }
         require(items.isNotEmpty() && items.size <= 100 && items.all { it.key > 0 && it.value > 0 })
         requireDelivery(delivery)
+        require(estimatedSubtotal == null || estimatedSubtotal.signum() > 0)
         polling?.cancel()
         polling = null
-        val previous = state.value.record
-        val newItems = items.toSortedMap()
-        if (previous != null) disk.archive(previous)
-        save(FarmerTransactionRecord(transactionKey, newItems, delivery.toQuoteRequest()))
+        state.value.record?.let(disk::archive)
+        save(FarmerTransactionRecord(transactionKey, items.toSortedMap(), delivery.toQuoteRequest(), estimatedSubtotal = estimatedSubtotal))
         prepareSaved()
+    }
+    private suspend fun freshSubtotal(items: Map<Long, Int>, quote: CheckoutQuote? = null): java.math.BigDecimal? {
+        val catalogue = marketplace ?: return null
+        var subtotal = java.math.BigDecimal.ZERO
+        for ((productId, quantity) in items.toSortedMap()) {
+            val product = catalogue.detail(current(), productId)
+            current()
+            check(product.productId.toLongOrNull() == productId && product.sellerId != expected.auth!!.userId)
+            FarmerPurchaserPolicy.validateQuantity(product, quantity)
+            if (quote != null && quote.items?.singleOrNull { it.productId == productId }?.unitPrice?.compareTo(product.unitPrice) != 0)
+                throw ClientValidation("The quoted unit price for product #$productId differs from its current catalogue price. Payment is blocked; refresh prices and request a new quote.")
+            subtotal = subtotal.add(product.unitPrice.multiply(quantity.toBigDecimal()))
+        }
+        return subtotal
     }
     private suspend fun prepareSaved() {
         var record = state.value.record!!
@@ -181,14 +219,7 @@ internal class FarmerTransactionController(private val api: FarmerTransactionApi
                 cart.add(productId, quantity)
             } }
         }
-        marketplace?.let { catalogue ->
-            var subtotal = java.math.BigDecimal.ZERO
-            record.items.toSortedMap().forEach { (productId, quantity) ->
-                val product = catalogue.detail(current(), productId)
-                check(product.productId.toLongOrNull() == productId && product.sellerId != expected.auth!!.userId.toString())
-                FarmerPurchaserPolicy.validateQuantity(product, quantity)
-                subtotal = subtotal.add(product.unitPrice.multiply(quantity.toBigDecimal()))
-            }
+        freshSubtotal(record.items)?.let { subtotal ->
             record = record.copy(expectedSubtotal = subtotal)
             save(record)
         }
@@ -204,20 +235,26 @@ internal class FarmerTransactionController(private val api: FarmerTransactionApi
         } else record.cartId
         val selection = record.delivery
         val quote = request { api.quote(FarmerQuoteRequest(selection.deliveryMethod, selection.addressId,
-            selection.pickupLocation, selection.pickupStationId), it) }
+            selection.pickupLocation, selection.pickupStationId, cartId), it) }
         val verified = verifiedQuote(quote, cartId, record.items, selection)
         save(state.value.record!!.copy(phase = "QUOTE_READY", quote = verified))
     }
-    fun submitOrder(phoneInput: String) = run {
+    fun submitOrder(phoneInput: String, approval: FarmerQuoteApproval? = null) = run {
         val record = state.value.record!!
-        check(record.phase in setOf("QUOTE_READY", "PAYMENT_FAILED", "PAYMENT_CANCELLED"))
+        if (record.phase != "QUOTE_READY" || approval == null || approval.checkoutKey != record.key ||
+            approval.items != record.items || approval.delivery != record.delivery || approval.quote != record.quote || record.estimatedSubtotal == null)
+            throw ClientValidation("Review and explicitly approve the current basket and final quote before requesting payment.")
         requireDelivery(record.delivery)
         val phone = try { mpesaPhone(phoneInput) }
         catch (_: Exception) { throw ClientValidation("Enter a valid Kenyan M-Pesa phone number before requesting payment.") }
         verifiedQuote(record.quote!!, record.cartId ?: throw ClientValidation("The saved cart ID is unavailable. Reconcile checkout before continuing."),
             record.items, record.delivery)
         val quote = record.quote!!
-        check(com.example.farmapp.orders.BuyerMpesaEnvironment.ready()) { "Sandbox payment configuration is required." }
+        freshSubtotal(record.items, quote)?.let { fresh ->
+            if (fresh.compareTo(quote.subtotal) != 0)
+                throw ClientValidation("Current product subtotal KES ${fresh.toPlainString()} differs from the quoted KES ${quote.subtotal.toPlainString()}. Payment is blocked; refresh prices and reconcile the cart.")
+        }
+        check(paymentAllowed()) { "Sandbox payment configuration is required." }
         save(record.copy(phase = "PAYMENT_PENDING", phoneNumber = phone, paymentId = null,
             orderId = null, beforeOrderIds = emptySet()))
         val result = request { api.order(FarmerQuoteOrder(quote.quoteId, phone), it) }
@@ -249,10 +286,12 @@ internal class FarmerTransactionController(private val api: FarmerTransactionApi
         }
         throw ClientValidation("The backend did not return a usable payment ID or a verified paid order. Refresh checkout status before retrying; do not send another prompt.")
     }
-    fun refreshQuote() = run {
+    fun refreshQuote(estimatedSubtotal: java.math.BigDecimal? = null) = run {
         val record = state.value.record!!
         check(record.phase in setOf("QUOTE_READY", "PAYMENT_FAILED", "PAYMENT_CANCELLED"))
+        require(estimatedSubtotal == null || estimatedSubtotal.signum() > 0)
         save(record.copy(phase = "PREPARING", quote = null, paymentId = null, orderId = null,
+            estimatedSubtotal = estimatedSubtotal ?: record.estimatedSubtotal,
             quoteRequestId = UUID.randomUUID().toString()))
         prepareSaved()
     }
@@ -291,8 +330,9 @@ internal class FarmerTransactionController(private val api: FarmerTransactionApi
         check(latest.id == paymentId && latest.amount?.compareTo(checkNotNull(record.quote).total) == 0) {
             "The backend payment status did not match this checkout quote. Keep this payment attempt and contact support; do not send another prompt."
         }
-        mutable.update { it.copy(payment = latest) }
         val outcome = paymentOutcome(latest.status)
+        check(outcome != "unverified")
+        mutable.update { it.copy(payment = latest) }
         when (outcome) {
             "failed" -> save(record.copy(phase = "PAYMENT_FAILED", paymentId = latest.id))
             "cancelled" -> save(record.copy(phase = "PAYMENT_CANCELLED", paymentId = latest.id))
@@ -311,6 +351,7 @@ internal class FarmerTransactionController(private val api: FarmerTransactionApi
             }
         }
     }
+
     fun recover() = run {
         when (state.value.record?.phase) {
             "START_PENDING" -> {

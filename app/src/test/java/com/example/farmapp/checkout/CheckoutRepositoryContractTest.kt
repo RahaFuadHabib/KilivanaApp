@@ -2,7 +2,7 @@ package com.example.farmapp.checkout
 
 import com.example.farmapp.buyers.BrianCheckoutApi
 import com.example.farmapp.buyers.BuyerCheckoutRepository
-import com.example.farmapp.buyers.verifiedCheckoutOrderId
+import com.example.farmapp.buyers.BuyerCheckoutContract
 import com.example.farmapp.network.*
 import com.example.farmapp.network.canonical.CanonicalJson
 import com.example.farmapp.orders.BuyerOrdersApi
@@ -65,7 +65,7 @@ class CheckoutRepositoryContractTest {
         f.body="""{"success":true}"""; assertTrue(repo.startCheckout().body()!!.success!!)
         f.body="""{"success":true,"data":{"quoteId":"q1","addressId":8,"subtotal":3.21,"deliveryFee":150.00,"total":153.21,"currency":"KES","expiresAt":"2026-11-05T12:15:00Z","deliveryMethod":"DOOR_DELIVERY"}}"""
         assertEquals("153.21", repo.deliveryQuote(f.quoteRequest).body()!!.data!!.total.toPlainString())
-        f.body="""{"success":true,"data":105}"""; assertEquals(105L, verifiedCheckoutOrderId(repo.createOrder("q1", "254712345678").body()!!.data!!))
+        f.body="""{"success":true,"data":{"orderId":105}}"""; assertEquals(105L, BuyerCheckoutContract.createdOrderId(repo.createOrder("q1", "254712345678").body()!!.data!!))
         f.body="""{"success":true,"data":[]}"""; assertTrue(repo.listOrders(42).body()!!.data!!.isEmpty())
         f.body="""{"success":true,"data":{"id":105,"buyerId":42}}"""; assertEquals(105L, repo.readOrder(105).body()!!.data!!.id)
         assertEquals(listOf("GET", "POST", "PUT", "POST", "POST", "POST", "GET", "GET"), f.requests.map { it.method })
@@ -101,9 +101,9 @@ class CheckoutRepositoryContractTest {
     }
 
     @Test fun numericOrderIdEvidenceIsNotRoundedOrReplacedWithAnInventedId() = runBlocking {
-        val f=Fixture();f.body="""{"success":true,"data":105.5}"""
-        val id=f.repository.createOrder("q1","254712345678").body()!!.data!!
-        assertThrows(ArithmeticException::class.java){verifiedCheckoutOrderId(id)}
+        val f=Fixture();f.body="""{"success":true,"data":{"orderId":105.5}}"""
+        try { f.repository.createOrder("q1","254712345678"); fail("Fractional order ID accepted") }
+        catch (_: JsonParseException) {}
         assertEquals(1,f.requests.size)
         f.body="""{"success":true,"data":{"id":"105","buyerId":42}}"""
         try { f.repository.readOrder(105); fail("String backend IDs must remain invalid") }
@@ -139,7 +139,7 @@ class CheckoutRepositoryContractTest {
     }
 
     @Test fun logoutWhileAWriteIsInFlightRejectsItsResponseAndNeverReplaysIt() = runBlocking {
-        val f=Fixture();f.body="""{"success":true,"data":105}"""
+        val f=Fixture();f.body="""{"success":true,"data":{"orderId":105}}"""
         f.beforeResponse={f.state.value=f.expected.copy(loggingOut=true)}
         repeat(2){try{f.repository.createOrder("q1","254712345678");fail("Logout response accepted")}catch(_:IllegalStateException){}}
         assertEquals(1,f.requests.size)

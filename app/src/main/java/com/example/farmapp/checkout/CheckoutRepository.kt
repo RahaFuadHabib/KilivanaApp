@@ -10,6 +10,7 @@ import retrofit2.Response
  * No payment initiation or seller collection belongs to this checkout boundary.
  */
 internal interface CheckoutRepository<CartData, CreatedOrderId, OrderData> {
+    suspend fun confirmedPaymentOrderId(paymentId: Long, total: java.math.BigDecimal): Long? = null
     val requiresCartIdentity: Boolean get() = false
     suspend fun startCheckout(cartId: Long): Response<CanonicalApiResponse<Unit>> = startCheckout()
     suspend fun refreshedSubtotal(items: Map<Long, Int>): java.math.BigDecimal? = null

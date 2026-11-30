@@ -30,7 +30,7 @@ internal class CheckoutController<CartData,CreatedOrderId,OrderData>(
         // warning on a fresh session. Phases where an order may already exist on the server or
         // a cart upload was mid-flight are kept so recover() can reconcile them.
         val safeToReset = loaded.orderId == null && loaded.phase !in setOf(
-            "ORDER_PENDING", "ORDER_RETURNED", "ORDER_VERIFIED",
+            "ORDER_PENDING", "ORDER_RETURNED", "ORDER_VERIFIED", "PAYMENT_PENDING",
             "UPLOAD_PENDING", "QUANTITY_PENDING", "CHECKOUT_PENDING"
         )
         journal = if (safeToReset && loaded.phase != "NONE") {
@@ -42,6 +42,11 @@ internal class CheckoutController<CartData,CreatedOrderId,OrderData>(
         needsRecovery=journal.orderId!=null,
         notice=if(journal.phase=="NONE")null else "An earlier checkout is saved. Check its status before submitting anything again."))
     val state=mutable.asStateFlow()
+    private var paidOrderObserver: ((Long, String, Map<Long, Int>) -> Unit)? = null
+    fun observePaidOrders(observer: (Long, String, Map<Long, Int>) -> Unit) { paidOrderObserver = observer }
+    private fun completeCart(row: OrderData) {
+        if (contract.isPaid(row)) paidOrderObserver?.invoke(contract.orderId(row), checkNotNull(journal.quote).quoteId, journal.items)
+    }
     fun matchesCart(items:Map<Long,Int>)=journal.items==items
     private fun current(operation:CheckoutOperation=CheckoutOperation.READ_CART):SessionSnapshot = sessionGuard.current(operation)
     private suspend fun <T> performRequest(operation:CheckoutOperation,action:suspend()->Response<CanonicalApiResponse<T>>):Response<CanonicalApiResponse<T>> {
@@ -226,6 +231,7 @@ internal class CheckoutController<CartData,CreatedOrderId,OrderData>(
             val row=contract.verifyOrder(data(performRequest(CheckoutOperation.READ_ORDERS){repository.readOrder(existingId)},"Read existing paid order"),current().auth!!.userId.toLong(),journal.items,quote)
             check(contract.orderId(row)==existingId && contract.isPaid(row)) { "The backend's existing order is not verified as paid." }
             save(journal.copy(phase="ORDER_VERIFIED",orderId=existingId,paymentId=null))
+            completeCart(row)
             mutable.update{it.copy(order=row,phone=number,quote=quote,uncertain=false,justCreated=false,notice="Payment was already confirmed. Your existing order is in Orders.")}
             return@launch
         }
@@ -236,13 +242,14 @@ internal class CheckoutController<CartData,CreatedOrderId,OrderData>(
         check(contract.orderId(row)==id)
         check(contract.isPayable(row)){"The returned order is not payable."}
         save(journal.copy(phase="ORDER_VERIFIED"))
+        completeCart(row)
         mutable.update{it.copy(order=row,phone=number,quote=quote,uncertain=false,justCreated=true,notice="Order verified. Review the amount and phone number before confirming payment.")}
     }
     /** Discard a stuck or mismatched checkout journal so the user can start fresh. Safe only when no order has been created. */
     fun resetJournal() {
         if (mutable.value.busy) return
-        // Never discard a journal that has an order ID â€” that order may exist on the server.
-        if (journal.orderId != null || journal.phase in setOf("ORDER_PENDING", "ORDER_RETURNED", "ORDER_VERIFIED")) return
+        // Never discard a journal that has an order ID — that order may exist on the server.
+        if (journal.paymentId != null || journal.orderId != null || journal.phase in setOf("PAYMENT_PENDING", "ORDER_PENDING", "ORDER_RETURNED", "ORDER_VERIFIED")) return
         save(CheckoutJournal())
         mutable.value = CheckoutState<OrderData>(notice = "Checkout reset. You can now start a fresh quote.")
     }
@@ -259,7 +266,8 @@ internal class CheckoutController<CartData,CreatedOrderId,OrderData>(
         val newOrder=data(performRequest(CheckoutOperation.READ_ORDERS){repository.readOrder(orderId)},"Read paid checkout order")
         val verified=contract.verifyOrder(newOrder,current().auth!!.userId.toLong(),journal.items,checkNotNull(journal.quote))
         check(contract.orderId(verified)==orderId && contract.isPaid(verified) && payment.amount<=checkNotNull(journal.quote).total)
-        save(journal.copy(phase="ORDER_VERIFIED",orderId=orderId,paymentId=null))
+        save(journal.copy(phase="ORDER_VERIFIED",orderId=orderId))
+        completeCart(verified)
         mutable.update{it.copy(order=newOrder,paymentId=null,uncertain=false,needsRecovery=false,justCreated=true,
             notice="Payment confirmed. Your order has been created.")}
         return true
@@ -285,7 +293,8 @@ internal class CheckoutController<CartData,CreatedOrderId,OrderData>(
             val row=data(performRequest(CheckoutOperation.READ_ORDERS){repository.readOrder(journal.orderId!!)},"Recover order")
             contract.verifyOrder(row,current().auth!!.userId.toLong(),journal.items,checkNotNull(journal.quote))
             check(contract.orderId(row)==journal.orderId)
-            if(contract.isFinished(row) || contract.isAwaitingPayment(row)){
+            completeCart(row)
+            if(paidOrderObserver == null && (contract.isFinished(row) || contract.isAwaitingPayment(row))){
                 // Owned order is settled or has an outstanding payment attempt awaiting admin
                 // confirmation. It remains visible in Orders; clear the checkout journal so a
                 // new basket can start instead of re-hitting the "earlier checkout is unresolved"

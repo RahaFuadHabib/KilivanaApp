@@ -60,6 +60,8 @@ import kotlinx.coroutines.launch
     val ordersState by ordersModel.state.collectAsStateWithLifecycle()
     val context=LocalContext.current
     val checkoutModel:BrianCheckoutModel=viewModel(key="brian-checkout-${session.generation}",factory=BrianCheckoutModel.factory(context))
+    // Bind before any order submission or recovery callback can complete.
+    checkoutModel.controller.bindCart(model.shopping)
     val checkoutState by checkoutModel.controller.state.collectAsStateWithLifecycle()
     val addressRepo=remember(session.generation){BrianAddressRepository(context,TokenManager,session)}
     val nav=rememberNavController();val entry by nav.currentBackStackEntryAsState();val route=entry?.destination?.route ?: "home"
@@ -93,7 +95,6 @@ import kotlinx.coroutines.launch
         if(checkoutState.justCreated && !checkoutState.busy){
             val orderId = checkoutState.order?.id
             val paymentId = checkoutState.paymentId
-            model.shopping.clearCart()
             if(orderId!=null){
                 ordersModel.refresh();go("payment/$orderId")
             } else if(paymentId!=null){
@@ -102,11 +103,13 @@ import kotlinx.coroutines.launch
             checkoutModel.controller.consumeJustCreated()
         }
     }
-    var previousOrderId by remember { mutableStateOf<Long?>(null) }
-    LaunchedEffect(checkoutState.order?.id){
-        if(previousOrderId!=null && checkoutState.order==null && !checkoutState.busy)
-            model.shopping.clearCart()
-        previousOrderId=checkoutState.order?.id
+    LaunchedEffect(ordersState.rows, checkoutState.order?.id) {
+        val id = checkoutState.order?.id
+        if (!checkoutState.busy && id != null && ordersState.rows.any { it.id == id && paymentOutcome(it.paymentStatus) == "confirmed" })
+            checkoutModel.controller.recover()
+    }
+    LaunchedEffect(session.generation) {
+        if (checkoutState.needsRecovery && !checkoutState.busy) checkoutModel.controller.recover()
     }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(lifecycle) {
@@ -342,7 +345,6 @@ dismissButton={TextButton(onClick={confirmOrder=null}){Text("Cancel")}})
                             },
                             onRetry = {
                                 checkoutModel.controller.resetJournal()
-                                model.shopping.clearCart()
                                 nav.popBackStack()
                             }
                         )

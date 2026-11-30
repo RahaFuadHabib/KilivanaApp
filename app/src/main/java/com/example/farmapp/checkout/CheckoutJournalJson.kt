@@ -44,9 +44,9 @@ internal class JournalProductMapAdapter : TypeAdapter<Map<Long, Int>>() {
 internal object CheckoutJournalJson {
     private val fields = setOf("phase", "items", "expectedSubtotal", "cartId", "quote", "request", "orderId", "beforeOrderIds")
     private val phases = setOf("NONE", "UNRESOLVED", "UPLOAD_PENDING", "QUANTITY_PENDING", "CART_REJECTED",
-        "UPLOAD_ACKNOWLEDGED", "CHECKOUT_PENDING", "CHECKOUT_ACKNOWLEDGED", "QUOTE_READY", "ORDER_PENDING", "ORDER_RETURNED", "ORDER_VERIFIED")
-    private val processing = setOf("CHECKOUT_PENDING", "CHECKOUT_ACKNOWLEDGED", "QUOTE_READY", "ORDER_PENDING", "ORDER_RETURNED", "ORDER_VERIFIED")
-    private val ordering = setOf("ORDER_PENDING", "ORDER_RETURNED", "ORDER_VERIFIED")
+        "UPLOAD_ACKNOWLEDGED", "CHECKOUT_PENDING", "CHECKOUT_ACKNOWLEDGED", "QUOTE_READY", "ORDER_PENDING", "PAYMENT_PENDING", "PAYMENT_FAILED", "PAYMENT_CANCELLED", "ORDER_RETURNED", "ORDER_VERIFIED")
+    private val processing = setOf("CHECKOUT_PENDING", "CHECKOUT_ACKNOWLEDGED", "QUOTE_READY", "ORDER_PENDING", "PAYMENT_PENDING", "PAYMENT_FAILED", "PAYMENT_CANCELLED", "ORDER_RETURNED", "ORDER_VERIFIED")
+    private val ordering = setOf("ORDER_PENDING", "PAYMENT_PENDING", "PAYMENT_FAILED", "PAYMENT_CANCELLED", "ORDER_RETURNED", "ORDER_VERIFIED")
 
     fun decode(json: String): CheckoutJournal {
         // Gson's object reader would otherwise overwrite duplicate fields. Inspect the original
@@ -102,7 +102,7 @@ internal object CheckoutJournalJson {
         require(journal.expectedSubtotal == null || journal.expectedSubtotal.signum() >= 0) { "Invalid journal subtotal" }
         require(items.isEmpty() || journal.expectedSubtotal?.signum() == 1) { "Missing journal subtotal" }
         require(journal.phase in setOf("NONE", "UNRESOLVED") || items.isNotEmpty()) { "Missing journal items" }
-        require(journal.orderId == null || journal.phase in setOf("ORDER_RETURNED", "ORDER_VERIFIED")) { "Invalid journal order reservation" }
+        require(journal.orderId == null || journal.phase in setOf("PAYMENT_FAILED", "PAYMENT_CANCELLED", "ORDER_RETURNED", "ORDER_VERIFIED")) { "Invalid journal order reservation" }
         if (journal.phase in processing) require(journal.cartId != null && journal.request != null) { "Missing checkout evidence" }
         if (journal.phase in ordering) require(journal.quote != null) { "Missing order quote" }
         if (journal.phase in setOf("ORDER_RETURNED", "ORDER_VERIFIED")) require(journal.orderId != null) { "Missing returned order ID" }

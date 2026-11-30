@@ -14,7 +14,8 @@ internal data class CheckoutJournal(
     val request: CheckoutQuoteRequest? = null,
     val orderId: Long? = null,
     val paymentId: Long? = null,
-    val beforeOrderIds: Set<Long> = emptySet()
+    val beforeOrderIds: Set<Long> = emptySet(),
+    val phoneNumber: String? = null
 ) {
     override fun toString() = "CheckoutJournal(redacted)"
 }

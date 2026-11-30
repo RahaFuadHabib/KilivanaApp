@@ -57,8 +57,33 @@ internal class FarmerTransactionController(private val api: FarmerTransactionApi
     private var polling: Job? = null
     private val sessionGuard = CheckoutSessionGuard(sessions, expected, FarmerPurchaserPolicy)
     private class ClientValidation(message: String) : Exception(message)
-    private class BackendRejection(val status: Int, val code: String? = null) :
-        Exception("Farmer checkout backend rejected the request (HTTP $status${code?.let { ", $it" }.orEmpty()}).")
+    private class BackendRejection(val status: Int, val code: String? = null, detail: String? = null) :
+        Exception(buildString {
+            append("Farmer checkout backend rejected the request (HTTP $status")
+            code?.let { append(", $it") }
+            append(").")
+            detail?.let { append(" ").append(it) }
+        })
+    private fun safeBackendDetail(value: String?): String? = value
+        ?.replace(Regex("[\\p{Cc}\\p{Cf}]"), " ")
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
+        ?.take(240)
+    private fun <T> reject(response: Response<CanonicalApiResponse<T>>): BackendRejection {
+        val body = response.body()
+        val detail = safeBackendDetail(body?.error?.details ?: body?.message)
+        val code = safeBackendDetail(body?.error?.code)
+        if (response.isSuccessful) return BackendRejection(response.code(), code, detail)
+        val raw = runCatching { response.errorBody()?.string() }.getOrNull()
+        val parsed = runCatching {
+            com.google.gson.JsonParser.parseString(raw).asJsonObject
+        }.getOrNull()
+        val error = parsed?.getAsJsonObject("error")
+        val parsedCode = safeBackendDetail(error?.get("code")?.takeIf { it.isJsonPrimitive }?.asString)
+        val parsedDetail = safeBackendDetail(error?.get("details")?.takeIf { it.isJsonPrimitive }?.asString
+            ?: parsed?.get("message")?.takeIf { it.isJsonPrimitive }?.asString)
+        return BackendRejection(response.code(), parsedCode, parsedDetail)
+    }
     private fun requireDelivery(selection: DeliverySelection) {
         when (selection) {
             is DeliverySelection.Door -> check(selection.addressId > 0)
@@ -91,10 +116,9 @@ internal class FarmerTransactionController(private val api: FarmerTransactionApi
         val response = action(current())
         try { current() } catch (e: Exception) { response.errorBody()?.close(); throw e }
         if (!response.isSuccessful) {
-            response.errorBody()?.close()
-            throw BackendRejection(response.code())
+            throw reject(response)
         }
-        response.body()?.takeIf { it.success == false }?.let { throw BackendRejection(response.code(), it.error?.code) }
+        response.body()?.takeIf { it.success == false }?.let { throw reject(response) }
         return response.requirePurchaseData()
     }
     private fun verifiedQuote(quote: CheckoutQuote, cartId: Long, items: Map<Long, Int>,
@@ -194,10 +218,8 @@ internal class FarmerTransactionController(private val api: FarmerTransactionApi
             record.items, record.delivery)
         val quote = record.quote!!
         check(com.example.farmapp.orders.BuyerMpesaEnvironment.ready()) { "Sandbox payment configuration is required." }
-        val beforeOrderIds = request { orders.orders(expected.auth!!.userId.toLong(), it) }
-            .mapNotNull { it.id }.toSet()
         save(record.copy(phase = "PAYMENT_PENDING", phoneNumber = phone, paymentId = null,
-            orderId = null, beforeOrderIds = beforeOrderIds))
+            orderId = null, beforeOrderIds = emptySet()))
         val result = request { api.order(FarmerQuoteOrder(quote.quoteId, phone), it) }
         val paymentId = result.paymentId?.takeIf { it > 0 }
         if (paymentId != null) {
@@ -261,32 +283,32 @@ internal class FarmerTransactionController(private val api: FarmerTransactionApi
     private suspend fun reconcilePayment() {
         val record = state.value.record!!
         val paymentId = record.paymentId
-        // This flow's order appears only after the callback succeeds. Match against the saved
-        // quote and basket before exposing it as the completed purchase.
-        val rows = request { orders.orders(expected.auth!!.userId.toLong(), it) }
-        val candidate = rows.firstOrNull { order ->
-            order.id !in record.beforeOrderIds.orEmpty() && paymentOutcome(order.paymentStatus) == "confirmed" &&
-                runCatching { FarmerCheckoutContract.verifyOrder(order, expected.auth!!.userId.toLong(), record.items, record.quote!!) }.isSuccess
-        }
-        if (candidate != null) {
-            val id = candidate.id!!
-            val verified = request { orders.order(id, it) }
-            FarmerCheckoutContract.verifyOrder(verified, expected.auth!!.userId.toLong(), record.items, record.quote!!)
-            mutable.update { it.copy(order = verified) }
-            save(record.copy(phase = "CONFIRMED", orderId = id, paymentId = paymentId))
-            return
-        }
         if (paymentId == null) {
             mutable.update { it.copy(notice = "The checkout request returned no payment ID. No payment prompt was retried. Check My purchases for an order before continuing.") }
             return
         }
         val latest = request { orders.payment(paymentId, it) }
+        check(latest.id == paymentId && latest.amount?.compareTo(checkNotNull(record.quote).total) == 0) {
+            "The backend payment status did not match this checkout quote. Keep this payment attempt and contact support; do not send another prompt."
+        }
         mutable.update { it.copy(payment = latest) }
         val outcome = paymentOutcome(latest.status)
         when (outcome) {
             "failed" -> save(record.copy(phase = "PAYMENT_FAILED", paymentId = latest.id))
             "cancelled" -> save(record.copy(phase = "PAYMENT_CANCELLED", paymentId = latest.id))
-            "confirmed" -> mutable.update { it.copy(notice = "Payment confirmed. Waiting for your order to appear.") }
+            "confirmed" -> {
+                val id = latest.orderId?.takeIf { it > 0 }
+                if (id == null) {
+                    mutable.update { it.copy(notice = "Payment confirmed. The backend is still linking your order to this payment.") }
+                    return
+                }
+                val verified = request { orders.order(id, it) }
+                validateFarmerPurchaseOrder(verified, expected.auth!!.userId.toLong())
+                check(verified.id == id && paymentOutcome(verified.paymentStatus) == "confirmed")
+                FarmerCheckoutContract.verifyOrder(verified, expected.auth!!.userId.toLong(), record.items, record.quote!!)
+                mutable.update { it.copy(order = verified) }
+                save(record.copy(phase = "CONFIRMED", orderId = id, paymentId = latest.id))
+            }
         }
     }
     fun recover() = run {

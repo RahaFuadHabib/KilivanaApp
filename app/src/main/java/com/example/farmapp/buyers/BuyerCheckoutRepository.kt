@@ -97,4 +97,9 @@ internal class BuyerCheckoutRepository(
         require(orderId > 0)
         orders.order(orderId, session)
     }
+
+    override suspend fun readPayment(paymentId: Long) = call(CheckoutOperation.READ_PAYMENTS) { session ->
+        require(paymentId > 0)
+        orders.payment(paymentId, session)
+    }
 }

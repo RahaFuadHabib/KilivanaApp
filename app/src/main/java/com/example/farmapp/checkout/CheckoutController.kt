@@ -238,7 +238,8 @@ internal class CheckoutController<CartData,CreatedOrderId,OrderData>(
                 "The backend payment ID, pending status or amount did not match the reviewed quote. Do not retry this checkout; refresh its status."
             }
             check(existingId == null) { "Async checkout response must not include an orderId." }
-            reconcilePayment()
+            mutable.update{it.copy(order=null,paymentId=paymentId,phone=number,quote=quote,uncertain=false,justCreated=true,
+                notice="Payment prompt sent. Check your phone for the M-Pesa STK push. The order will appear after payment is confirmed.")}
             return@launch
         }
         if (existingId != null) {
@@ -267,7 +268,10 @@ internal class CheckoutController<CartData,CreatedOrderId,OrderData>(
         // Never discard an attempt whose payment ID or order may already exist on the server.
         if (journal.paymentId != null || journal.orderId != null || journal.phase in setOf("ORDER_RETURNED", "ORDER_VERIFIED") ||
             journal.phase == "ORDER_PENDING" && !interruptedWithoutPaymentId ||
-            journal.phase in setOf("PAYMENT_PENDING", "PAYMENT_FAILED", "PAYMENT_CANCELLED") && !interruptedWithoutPaymentId) return
+            journal.phase in setOf("PAYMENT_PENDING", "PAYMENT_FAILED", "PAYMENT_CANCELLED") && !interruptedWithoutPaymentId) {
+            mutable.update { it.copy(notice = "Cannot reset: a payment prompt may have been sent or an order created. Check Orders or contact support.") }
+            return
+        }
         save(CheckoutJournal())
         mutable.value = CheckoutState<OrderData>(notice = if (interruptedWithoutPaymentId)
             "Interrupted checkout cleared on this device. If you received an M-Pesa prompt or were charged, do not pay again; contact support. You can now calculate a new delivery quote."

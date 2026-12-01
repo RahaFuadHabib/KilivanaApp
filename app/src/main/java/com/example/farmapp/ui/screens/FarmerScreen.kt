@@ -81,6 +81,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.farmapp.finance.WalletStrip
+import com.example.farmapp.finance.WalletCardState
 import androidx.compose.ui.window.Dialog
 import com.example.farmapp.data.model.Order
 import com.example.farmapp.data.model.Product
@@ -124,7 +126,9 @@ internal fun FarmerScreen(
     suppliesLoading: Boolean = false,
     suppliesError: String? = null,
     productsLoaded: Boolean = realProducts != null,
-    onRefreshOverview: () -> Unit = onRefreshProducts
+    onRefreshOverview: () -> Unit = onRefreshProducts,
+    walletState: WalletCardState? = null,
+    onWalletOpen: () -> Unit = {}, onWalletRetry: () -> Unit = {}
 ) {
     var selectedTabIndex by rememberSaveable { mutableIntStateOf(1) } // Default to "My Crops" to showcase Behance listings
     val pullRefreshState = rememberPullToRefreshState()
@@ -196,15 +200,19 @@ internal fun FarmerScreen(
                     }
                 }
                 item(key = "overview") {
-                    FarmerOverview(
-                        if (realProducts == null) crops.size else realProducts.size.takeIf { productsLoaded },
-                        if (realProducts == null) orders.size else realSellerOrders?.size,
-                        if (realProducts == null) supplies.size else realSupplyCount,
-                        cropLoading = productsLoading, orderLoading = sellerOrdersLoading, supplyLoading = suppliesLoading,
-                        cropError = productsError, orderError = sellerOrdersError, supplyError = suppliesError,
-                        onCrops = { selectedTabIndex = 1 },
-                        onOrders = { onOpenOrders?.invoke() ?: run { selectedTabIndex = 0 } },
-                        onSupplies = { onOpenSupplies?.invoke() ?: run { selectedTabIndex = 2 } })
+                    Column(verticalArrangement = Arrangement.spacedBy(KilivanaSpacing.content)) {
+                        FarmerOverview(
+                            if (realProducts == null) crops.size else realProducts.size.takeIf { productsLoaded },
+                            if (realProducts == null) orders.size else realSellerOrders?.size,
+                            if (realProducts == null) supplies.size else realSupplyCount,
+                            cropLoading = productsLoading, orderLoading = sellerOrdersLoading, supplyLoading = suppliesLoading,
+                            cropError = productsError, orderError = sellerOrdersError, supplyError = suppliesError,
+                            onCrops = { selectedTabIndex = 1 },
+                            onOrders = { onOpenOrders?.invoke() ?: run { selectedTabIndex = 0 } },
+                            onSupplies = { onOpenSupplies?.invoke() ?: run { selectedTabIndex = 2 } })
+                        if (realProducts != null || walletState != null) WalletStrip(walletState ?: WalletCardState(loading=true),
+                            onOpenWallet=onWalletOpen,onRetry=onWalletRetry)
+                    }
                 }
                 item(key = "quick_access") {
                     Column(verticalArrangement = Arrangement.spacedBy(KilivanaSpacing.medium)) {

@@ -36,12 +36,12 @@ import com.example.farmapp.viewmodel.FarmerProfileState
 @Composable
 internal fun FarmerProfileScreen(auth: AuthResponse, errorMessage: String?, modifier: Modifier,
     isDarkTheme: Boolean, onToggleTheme: () -> Unit, onLogout: () -> Unit, isLoading: Boolean,
-    onOpenWallet: () -> Unit = {}) {
+    onOpenWallet: () -> Unit = {}, walletState: com.example.farmapp.finance.WalletCardState? = null) {
     val model: FarmerProfileViewModel = viewModel(key = "farmer-profile-${auth.userId}",
         factory = FarmerProfileViewModel.factory(FarmerProfileRepository(ApiClient.farmApiService)))
     val state by model.state.collectAsStateWithLifecycle()
     FarmerProfileContent(auth, state, model::savePhone, model::refresh, errorMessage, modifier,
-        isDarkTheme, onToggleTheme, onLogout, isLoading, onOpenWallet)
+        isDarkTheme, onToggleTheme, onLogout, isLoading, onOpenWallet, walletState)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -49,7 +49,7 @@ internal fun FarmerProfileScreen(auth: AuthResponse, errorMessage: String?, modi
 internal fun FarmerProfileContent(auth: AuthResponse, state: FarmerProfileState,
     onSavePhone: (String) -> Unit, onRefresh: () -> Unit, errorMessage: String?, modifier: Modifier,
     isDarkTheme: Boolean, onToggleTheme: () -> Unit, onLogout: () -> Unit, isLoading: Boolean,
-    onOpenWallet: () -> Unit = {}) {
+    onOpenWallet: () -> Unit = {}, walletState: com.example.farmapp.finance.WalletCardState? = null) {
     val profile = state.profile
     val savedPhone = profile?.phoneNumber ?: auth.phoneNumber
     var phone by rememberSaveable(auth.userId) { mutableStateOf(savedPhone.orEmpty()) }
@@ -133,14 +133,24 @@ internal fun FarmerProfileContent(auth: AuthResponse, state: FarmerProfileState,
                     }
                 }
             }
-            OutlinedCard(onClick = onOpenWallet, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
+            OutlinedCard(onClick = onOpenWallet, modifier = Modifier.fillMaxWidth().testTag("farmer-wallet-entry"), shape = RoundedCornerShape(20.dp)) {
                 Row(Modifier.fillMaxWidth().padding(18.dp), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                     ProfileSettingIcon(Icons.Default.AccountBalanceWallet)
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("Wallet", style = MaterialTheme.typography.titleMedium)
-                        Text("View earnings, pending balance and payouts", style = MaterialTheme.typography.bodySmall,
-                            color = colors.onSurfaceVariant)
+                        Text("Wallet", style = MaterialTheme.typography.titleMedium, maxLines=1, overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                        Text("Earnings, payouts and history", style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant, maxLines=1, overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    }
+                    Column(Modifier.weight(1f),horizontalAlignment=Alignment.End) {
+                        val balance=walletState?.data?.balances
+                        Text(if(balance==null) "-" else if(walletState?.hidden==true) "KES ••••••" else com.example.farmapp.finance.walletCompactMoney(balance.available),
+                            style=MaterialTheme.typography.bodyMedium,fontWeight=FontWeight.Medium,maxLines=1,
+                            overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis,modifier=Modifier.testTag("profile-wallet-balance"))
+                        if(balance!=null && balance.pending.signum()>0) Text(
+                            "${if(walletState?.hidden==true) "KES ••••••" else com.example.farmapp.finance.walletCompactMoney(balance.pending)} pending",
+                            style=MaterialTheme.typography.labelSmall,maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            color=if(isDarkTheme) com.example.farmapp.ui.theme.HarvestAmber else com.example.farmapp.ui.theme.EarthBrown)
                     }
                     Icon(Icons.Default.ChevronRight, null, tint = colors.onSurfaceVariant)
                 }

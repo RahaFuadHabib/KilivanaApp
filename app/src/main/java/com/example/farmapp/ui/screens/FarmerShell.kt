@@ -35,8 +35,7 @@ import com.example.farmapp.farmerpurchases.FarmerSellerOrdersApi
 import com.example.farmapp.farmerpurchases.FarmerSellerOrdersRepository
 import com.example.farmapp.network.TokenManager
 import com.example.farmapp.ui.navigation.FarmerDestination
-import com.example.farmapp.finance.SellerWalletContent
-import com.example.farmapp.finance.WalletSellerRole
+import com.example.farmapp.finance.*
 import com.example.farmapp.ui.theme.ForestGreen
 import com.example.farmapp.ui.theme.HarvestAmber
 
@@ -54,6 +53,7 @@ internal fun FarmerShell(
 ) {
     var destination by rememberSaveable { mutableStateOf(FarmerDestination.HOME) }
     var walletOpen by rememberSaveable { mutableStateOf(false) }
+    var homeWalletAction by rememberSaveable { mutableStateOf<FarmerWalletAction?>(null) }
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var trackingFrom by rememberSaveable { mutableStateOf<FarmerDestination?>(null) }
@@ -148,6 +148,18 @@ internal fun FarmerShell(
     val ordersError = orderRefresh.error
     val loadingOrders = orderRefresh.refreshing
     val overviewSession = remember(auth.userId) { TokenManager.session.value }
+    val walletContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    val homeWallet = remember(overviewSession.generation) {
+        val source=SellerWalletRepository(ApiClient.sellerWalletApi,TokenManager,overviewSession,WalletSellerRole.FARMER)
+        WalletCardController(source::load,
+            WalletVisibilityPreferences(walletContext,com.example.farmapp.BuildConfig.API_BASE_URL,auth.userId)) {
+            farmerOverviewSessionMatches(overviewSession,TokenManager.session.value)
+        }
+    }
+    val homeWalletState by homeWallet.state.collectAsState()
+    LaunchedEffect(homeWalletAction,walletOpen) {
+        if (homeWalletAction == FarmerWalletAction.HISTORY || walletOpen) homeWallet.refresh()
+    }
     val supplyOverview = remember(auth.userId) { FarmerOverviewCountController {
         farmerOverviewSessionMatches(overviewSession, TokenManager.session.value)
     } }
@@ -214,6 +226,7 @@ internal fun FarmerShell(
     }
     suspend fun refreshOverview() = coroutineScope {
         launch { refreshProducts() }
+        launch { homeWallet.refresh() }
         if (repository.canonical) {
             launch { refreshSellerOrders() }
             launch { supplyOverview.refresh {
@@ -228,8 +241,13 @@ internal fun FarmerShell(
         } else launch { refreshOrders() }
     }
     val overviewLifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(destination, selectedCropId, trackingFrom, overviewLifecycle, auth.userId) {
-        if (destination == FarmerDestination.HOME && selectedCropId == null && trackingFrom == null) overviewLifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+    LaunchedEffect(destination,overviewLifecycle) {
+        if (destination == FarmerDestination.PROFILE) overviewLifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (isActive) { scope.launch { homeWallet.refresh() }.join(); delay(30_000) }
+        }
+    }
+    LaunchedEffect(destination, selectedCropId, trackingFrom, homeWalletAction, walletOpen, overviewLifecycle, auth.userId) {
+        if (destination == FarmerDestination.HOME && selectedCropId == null && trackingFrom == null && homeWalletAction == null && !walletOpen) overviewLifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             // Only the visible, foreground dashboard polls; navigation and foreground re-entry refresh immediately.
             while (isActive) {
                 // An in-flight shared read may finish after navigation; the next screen reuses it.
@@ -270,9 +288,10 @@ internal fun FarmerShell(
             }
         }
     }
-    BackHandler(enabled = walletOpen || trackingFrom != null || selectedCropId != null || destination.backDestination() != null) {
+    BackHandler(enabled = homeWalletAction != null || walletOpen || trackingFrom != null || selectedCropId != null || destination.backDestination() != null) {
         if (!managementBusy) {
-            if (walletOpen) walletOpen = false
+            if (homeWalletAction != null) homeWalletAction = null
+            else if (walletOpen) walletOpen = false
             else if (trackingFrom != null) trackingFrom = null
             else if (showingCropOrders) showingCropOrders = false
             else if (selectedCropId != null) selectedCropId = null
@@ -359,13 +378,20 @@ internal fun FarmerShell(
             },
             bottomBar = {
                 FarmerBottomBar(destination) { tab ->
-                    if (!managementBusy) { walletOpen = false; trackingFrom = null; selectedCropId = null; showingCropOrders = false; destination = tab }
+                    if (!managementBusy) { walletOpen = false; homeWalletAction = null; trackingFrom = null; selectedCropId = null; showingCropOrders = false; destination = tab }
                 }
             }
         ) { padding ->
             savedTabs.SaveableStateProvider(destination.name) {
                 val contentModifier = Modifier.fillMaxSize().padding(padding)
-                if (trackingFrom != null) FarmerTrackingScreen(contentModifier) { trackingFrom = null }
+                if (homeWalletAction != null) FarmerWalletDestination(checkNotNull(homeWalletAction),homeWalletState,contentModifier,
+                    onBack={homeWalletAction=null},onRetry={scope.launch { homeWallet.refresh() }})
+                else if (walletOpen) Box(contentModifier.verticalScroll(rememberScrollState())) {
+                    SellerWalletContent(WalletSellerRole.FARMER,sharedState=homeWalletState,
+                        onRefreshWallet={scope.launch { homeWallet.refresh() }},onToggleBalance=homeWallet::toggleVisibility,
+                        onWalletAction={homeWalletAction=it},backLabel=if(destination==FarmerDestination.HOME) "Back to home" else "Back to profile",onBack={walletOpen=false})
+                }
+                else if (trackingFrom != null) FarmerTrackingScreen(contentModifier) { trackingFrom = null }
                 else when (destination) {
                     FarmerDestination.HOME -> if (selectedCrop != null) {
                         if (showingCropOrders) FarmerOrdersScreen(selectedOrders, ordersError, loadingOrders,
@@ -425,7 +451,9 @@ internal fun FarmerShell(
                         onRefreshSellerOrders = { scope.launch { refreshSellerOrders() } },
                         realSupplyCount = supplyOverview.count, suppliesLoading = supplyOverview.loading,
                         suppliesError = supplyOverview.error, productsLoaded = productsLoaded,
-                        onRefreshOverview = { scope.launch { refreshOverview() } })
+                        onRefreshOverview = { scope.launch { refreshOverview() } },
+                        walletState = homeWalletState, onWalletOpen = { walletOpen=true },
+                        onWalletRetry = { scope.launch { homeWallet.refresh() } })
                     FarmerDestination.ORDERS -> if (repository.canonical) {
                         FarmerSellerOrdersScreen(sellerOrderRefresh.orders, sellerOrderRefresh.error,
                             sellerOrderRefresh.refreshing, contentModifier) { scope.launch { refreshSellerOrders() } }
@@ -439,13 +467,8 @@ internal fun FarmerShell(
                         { scope.launch { refreshFarms() } }, createFarm, contentModifier)
                     FarmerDestination.MAP -> FarmerMapScreen(contentModifier)
                     FarmerDestination.SUPPLIES -> FarmerSuppliesScreen(contentModifier) { trackingFrom = FarmerDestination.SUPPLIES }
-                    FarmerDestination.PROFILE -> if (walletOpen) {
-                        Box(contentModifier.verticalScroll(rememberScrollState())) {
-                            SellerWalletContent(WalletSellerRole.FARMER, Modifier.fillMaxWidth()) { walletOpen = false }
-                        }
-                    } else FarmerProfileScreen(auth, errorMessage, contentModifier, isDarkTheme, onToggleTheme, onLogout, isLoading) {
-                        walletOpen = true
-                    }
+                    FarmerDestination.PROFILE -> FarmerProfileScreen(auth, errorMessage, contentModifier, isDarkTheme, onToggleTheme, onLogout, isLoading,
+                        onOpenWallet = { walletOpen = true },walletState=homeWalletState)
                 }
             }
         }

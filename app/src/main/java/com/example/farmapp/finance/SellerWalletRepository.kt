@@ -111,13 +111,28 @@ internal class SellerWalletRepository(
         return value ?: error("Wallet API returned an empty response.")
     }
 
-    suspend fun load(): SellerWalletSnapshot {
+    private suspend fun balances(): SellerWalletBalances {
         val walletJson = try { request("wallet/me") { api.wallet(it) } }
         catch (failure: WalletApiFailure) {
             if (failure.status != 404) throw failure
             request("wallet/me/summary") { api.summary(it) }
         }
-        val balances = parseBalances(walletJson)
+        return parseBalances(walletJson)
+    }
+
+    /** Home needs only balances and recent activity, not earnings or payout-account details. */
+    suspend fun loadSummary(): SellerWalletSnapshot {
+        val balances = balances()
+        val errors = linkedMapOf<String,String>()
+        val transactions = try { parseTransactions(request("wallet/me/transactions") { api.transactions(session=it) }) }
+        catch (failure: kotlinx.coroutines.CancellationException) { throw failure }
+        catch (_: Exception) { errors["Transactions"]="Recent activity could not be loaded.";null }
+        current()
+        return SellerWalletSnapshot(balances,transactions,null,null,errors)
+    }
+
+    suspend fun load(): SellerWalletSnapshot {
+        val balances = balances()
         val sectionErrors = linkedMapOf<String, String>()
         suspend fun <T> optional(section: String, load: suspend () -> T): T? = try {
             load()
@@ -160,9 +175,9 @@ internal class SellerWalletRepository(
             ?: "Wallet transaction"
         val rawAmount = row.decimal("amount", "netAmount", "net_amount")
             ?: error("A wallet transaction amount is missing.")
-        val isDebit = type.contains("withdraw", true) || type.contains("payout", true) ||
-            type.contains("debit", true) || type.contains("fee", true)
-        val amount = if (isDebit) rawAmount.abs().negate() else rawAmount.abs()
+        val isDebit = !type.contains("reversal", true) && (type.contains("withdraw", true) || type.contains("payout", true) ||
+            type.contains("debit", true) || type.contains("fee", true) || type.contains("deduction", true))
+        val amount = if (rawAmount.signum() < 0) rawAmount else if (isDebit) rawAmount.negate() else rawAmount
         SellerWalletTransaction(
             id = id,
             type = type.humanize(),

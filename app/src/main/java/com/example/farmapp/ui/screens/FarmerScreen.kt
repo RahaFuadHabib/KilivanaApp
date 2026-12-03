@@ -81,6 +81,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.farmapp.finance.WalletStrip
+import com.example.farmapp.finance.WalletCardState
 import androidx.compose.ui.window.Dialog
 import com.example.farmapp.data.model.Order
 import com.example.farmapp.data.model.Product
@@ -119,11 +121,18 @@ internal fun FarmerScreen(
     realSellerOrders: List<com.example.farmapp.farmerpurchases.FarmerSellerOrderSummary>? = null,
     sellerOrdersLoading: Boolean = false,
     sellerOrdersError: String? = null,
-    onRefreshSellerOrders: () -> Unit = {}
+    onRefreshSellerOrders: () -> Unit = {},
+    realSupplyCount: Int? = null,
+    suppliesLoading: Boolean = false,
+    suppliesError: String? = null,
+    productsLoaded: Boolean = realProducts != null,
+    onRefreshOverview: () -> Unit = onRefreshProducts,
+    walletState: WalletCardState? = null,
+    onWalletOpen: () -> Unit = {}, onWalletRetry: () -> Unit = {}
 ) {
     var selectedTabIndex by rememberSaveable { mutableIntStateOf(1) } // Default to "My Crops" to showcase Behance listings
     val pullRefreshState = rememberPullToRefreshState()
-    val canPullRefresh = selectedTabIndex in 0..1 && realProducts != null
+    val canPullRefresh = realProducts != null
     val tabTitles = listOf("Incoming Orders", "My Crops", "Supplies Ordered")
 
     val farmerSearchQuery = searchQuery.trim()
@@ -165,9 +174,9 @@ internal fun FarmerScreen(
     ) { innerPadding ->
         Box(Modifier.fillMaxSize().pullToRefresh(
             state = pullRefreshState,
-            isRefreshing = productsLoading,
-            enabled = canPullRefresh && !productsLoading,
-            onRefresh = onRefreshProducts
+            isRefreshing = productsLoading || sellerOrdersLoading || suppliesLoading,
+            enabled = canPullRefresh && !productsLoading && !sellerOrdersLoading && !suppliesLoading,
+            onRefresh = onRefreshOverview
         )) {
             // One scrolling surface keeps the overview from squeezing the list on small phones.
             LazyColumn(
@@ -190,7 +199,21 @@ internal fun FarmerScreen(
                             style = MaterialTheme.typography.bodyMedium)
                     }
                 }
-                item(key = "overview") { FarmerOverview(realProducts?.size ?: crops.size, orders.size, supplies.size, realProducts != null) }
+                item(key = "overview") {
+                    Column(verticalArrangement = Arrangement.spacedBy(KilivanaSpacing.content)) {
+                        FarmerOverview(
+                            if (realProducts == null) crops.size else realProducts.size.takeIf { productsLoaded },
+                            if (realProducts == null) orders.size else realSellerOrders?.size,
+                            if (realProducts == null) supplies.size else realSupplyCount,
+                            cropLoading = productsLoading, orderLoading = sellerOrdersLoading, supplyLoading = suppliesLoading,
+                            cropError = productsError, orderError = sellerOrdersError, supplyError = suppliesError,
+                            onCrops = { selectedTabIndex = 1 },
+                            onOrders = { onOpenOrders?.invoke() ?: run { selectedTabIndex = 0 } },
+                            onSupplies = { onOpenSupplies?.invoke() ?: run { selectedTabIndex = 2 } })
+                        if (realProducts != null || walletState != null) WalletStrip(walletState ?: WalletCardState(loading=true),
+                            onOpenWallet=onWalletOpen,onRetry=onWalletRetry)
+                    }
+                }
                 item(key = "quick_access") {
                     Column(verticalArrangement = Arrangement.spacedBy(KilivanaSpacing.medium)) {
                         Text("Your farm, at a glance", style = MaterialTheme.typography.titleMedium)
@@ -603,7 +626,10 @@ internal fun FarmerScreen(
 // Farmer-only presentation. Domain models, status values, and callbacks are unchanged.
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun FarmerOverview(cropCount: Int, orderCount: Int, supplyCount: Int, unavailableCommerce: Boolean = false) {
+internal fun FarmerOverview(cropCount: Int?, orderCount: Int?, supplyCount: Int?, unavailableCommerce: Boolean = false,
+    cropLoading: Boolean = false, orderLoading: Boolean = false, supplyLoading: Boolean = false,
+    cropError: String? = null, orderError: String? = null, supplyError: String? = null,
+    onCrops: () -> Unit = {}, onOrders: () -> Unit = {}, onSupplies: () -> Unit = {}) {
     Surface(shape = KilivanaFarmerShapes.overview,
         color = MaterialTheme.colorScheme.primaryContainer, contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
         shadowElevation = 2.dp, modifier = Modifier.fillMaxWidth()) {
@@ -623,9 +649,9 @@ internal fun FarmerOverview(cropCount: Int, orderCount: Int, supplyCount: Int, u
                         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onPrimaryContainer)
                 }
                 Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FarmerOverviewMetric("Crop listings", cropCount, Modifier.weight(1f))
-                    FarmerOverviewMetric("Incoming orders", orderCount.takeUnless { unavailableCommerce }, Modifier.weight(1f))
-                    FarmerOverviewMetric("Supply entries", supplyCount.takeUnless { unavailableCommerce }, Modifier.weight(1f))
+                    FarmerOverviewMetric("Crop listings", cropCount, Modifier.weight(1f), cropLoading, cropError, onCrops)
+                    FarmerOverviewMetric("Incoming orders", orderCount.takeUnless { unavailableCommerce }, Modifier.weight(1f), orderLoading, orderError, onOrders)
+                    FarmerOverviewMetric("Supply entries", supplyCount.takeUnless { unavailableCommerce }, Modifier.weight(1f), supplyLoading, supplyError, onSupplies)
                 }
             }
         }
@@ -634,11 +660,13 @@ internal fun FarmerOverview(cropCount: Int, orderCount: Int, supplyCount: Int, u
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun FarmerOverviewMetric(label: String, count: Int?, modifier: Modifier = Modifier) {
-    Surface(modifier = modifier.fillMaxHeight().testTag("metric_$label"), shape = KilivanaFarmerShapes.inset,
+private fun FarmerOverviewMetric(label: String, count: Int?, modifier: Modifier = Modifier,
+    loading: Boolean = false, error: String? = null, onClick: () -> Unit = {}) {
+    Surface(onClick = onClick, modifier = modifier.fillMaxHeight().testTag("metric_$label"), shape = KilivanaFarmerShapes.inset,
         color = MaterialTheme.colorScheme.surface, contentColor = MaterialTheme.colorScheme.onSurface) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(count?.toString() ?: "Unavailable", style = if (count == null) MaterialTheme.typography.labelLarge else MaterialTheme.typography.headlineSmall)
+            Text(farmerOverviewMetricText(count, loading, error), style = if (count == null || loading || error != null) MaterialTheme.typography.labelLarge else MaterialTheme.typography.headlineSmall)
+            error?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error) }
             Text(label, style = MaterialTheme.typography.labelMedium, minLines = 2)
         }
     }

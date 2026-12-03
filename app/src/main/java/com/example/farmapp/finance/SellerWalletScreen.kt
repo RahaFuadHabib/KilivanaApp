@@ -33,7 +33,10 @@ internal data class SellerWalletUiState(
 )
 
 @Composable
-internal fun SellerWalletContent(role: WalletSellerRole, modifier: Modifier = Modifier, onBack: () -> Unit) {
+internal fun SellerWalletContent(role: WalletSellerRole, modifier: Modifier = Modifier,
+    sharedState: WalletCardState? = null, onRefreshWallet: (() -> Unit)? = null,
+    onToggleBalance: (() -> Unit)? = null, onWalletAction: ((FarmerWalletAction) -> Unit)? = null,
+    backLabel: String = "Back to profile", onBack: () -> Unit) {
     val session by TokenManager.session.collectAsStateWithLifecycle()
     val repository = remember(role, session.generation) {
         SellerWalletRepository(
@@ -43,29 +46,33 @@ internal fun SellerWalletContent(role: WalletSellerRole, modifier: Modifier = Mo
             role
         )
     }
-    var state by remember(role, session.generation) { mutableStateOf(SellerWalletUiState()) }
+    var localState by remember(role, session.generation) { mutableStateOf(SellerWalletUiState()) }
+    val state = sharedState?.let { SellerWalletUiState(it.loading,it.data,it.error) } ?: localState
+    val money: (BigDecimal) -> String = { if(sharedState==null) kes(it) else walletVisibleMoney(it,sharedState.hidden) }
     val scope = rememberCoroutineScope()
 
     suspend fun refresh() {
-        if (state.loading) return
-        state = state.copy(loading = true, error = null)
-        try { state = SellerWalletUiState(loading = false, data = repository.load()) }
+        if (sharedState != null) { onRefreshWallet?.invoke(); return }
+        if (localState.loading) return
+        localState = localState.copy(loading = true, error = null)
+        try { localState = SellerWalletUiState(loading = false, data = repository.load()) }
         catch (e: CancellationException) { throw e }
         catch (e: Exception) {
-            state = state.copy(loading = false, error = e.message ?: "Wallet data could not be loaded.")
+            localState = localState.copy(loading = false, error = e.message ?: "Wallet data could not be loaded.")
         }
     }
-    LaunchedEffect(repository) {
-        state = SellerWalletUiState(loading = true)
-        try { state = SellerWalletUiState(loading = false, data = repository.load()) }
+    LaunchedEffect(repository, sharedState != null) {
+        if (sharedState != null) return@LaunchedEffect // The Farmer shell owns this shared request lifecycle.
+        localState = SellerWalletUiState(loading = true)
+        try { localState = SellerWalletUiState(loading = false, data = repository.load()) }
         catch (e: CancellationException) { throw e }
-        catch (e: Exception) { state = SellerWalletUiState(loading = false, error = e.message ?: "Wallet data could not be loaded.") }
+        catch (e: Exception) { localState = SellerWalletUiState(loading = false, error = e.message ?: "Wallet data could not be loaded.") }
     }
 
     Column(modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to profile") }
+                IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = backLabel) }
                 Column(Modifier.weight(1f)) {
                     Text("${role.wireRole.lowercase().replaceFirstChar { it.uppercase() }} wallet",
                         style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
@@ -91,30 +98,34 @@ internal fun SellerWalletContent(role: WalletSellerRole, modifier: Modifier = Mo
             }
             state.data?.let { wallet ->
                 val balances = wallet.balances
-                Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary) {
-                    Column(Modifier.fillMaxWidth().padding(22.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                            Icon(Icons.Default.AccountBalanceWallet, null)
-                            Text("AVAILABLE BALANCE", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                if (sharedState != null && onToggleBalance != null && onRefreshWallet != null && onWalletAction != null) {
+                    WalletCard(sharedState,onToggleBalance,onRefreshWallet,onWalletAction)
+                } else {
+                    Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary) {
+                        Column(Modifier.fillMaxWidth().padding(22.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                                Icon(Icons.Default.AccountBalanceWallet, null)
+                                Text("AVAILABLE BALANCE", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                            }
+                            Text(money(balances.available), style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
+                            Text("Ready for withdrawal", style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onPrimary.copy(alpha = .8f))
                         }
-                        Text(kes(balances.available), style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
-                        Text("Ready for withdrawal", style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onPrimary.copy(alpha = .8f))
                     }
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    WalletMetric("Pending", kes(balances.pending), Icons.Default.Savings, Modifier.weight(1f))
-                    WalletMetric("Processing", kes(balances.processing), Icons.Default.Refresh, Modifier.weight(1f))
+                    WalletMetric("Pending", money(balances.pending), Icons.Default.Savings, Modifier.weight(1f))
+                    WalletMetric("Processing", money(balances.processing), Icons.Default.Refresh, Modifier.weight(1f))
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    WalletMetric("Total earned", kes(balances.totalEarned), Icons.Default.ArrowDownward, Modifier.weight(1f))
-                    WalletMetric("Total paid", kes(balances.totalPaid), Icons.Default.ArrowUpward, Modifier.weight(1f))
+                    WalletMetric("Total earned", money(balances.totalEarned), Icons.Default.ArrowDownward, Modifier.weight(1f))
+                    WalletMetric("Total paid", money(balances.totalPaid), Icons.Default.ArrowUpward, Modifier.weight(1f))
                 }
 
                 Text("Earnings", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                wallet.earnings?.let { WalletMetric("Reported earnings", kes(it), Icons.Default.ArrowDownward, Modifier.fillMaxWidth()) }
+                wallet.earnings?.let { WalletMetric("Reported earnings", money(it), Icons.Default.ArrowDownward, Modifier.fillMaxWidth()) }
                 wallet.sectionErrors["Earnings"]?.let { Text(it, color = MaterialTheme.colorScheme.error) }
 
                 Text("Payout accounts", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
@@ -145,8 +156,8 @@ internal fun SellerWalletContent(role: WalletSellerRole, modifier: Modifier = Mo
                     Icon(Icons.Default.History, null, tint = MaterialTheme.colorScheme.primary)
                 }
                 wallet.sectionErrors["Transactions"]?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                if (wallet.transactions?.isEmpty() == true) Text("No wallet activity yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                wallet.transactions.orEmpty().forEach { WalletEntryRow(it) }
+                if (wallet.transactions?.isEmpty() == true) Text("No transactions yet", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                wallet.transactions.orEmpty().forEach { WalletEntryRow(it,sharedState?.hidden==true) }
                 Text("Balances and transactions are loaded from your seller wallet.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -166,7 +177,7 @@ private fun WalletMetric(label: String, amount: String, icon: androidx.compose.u
 }
 
 @Composable
-private fun WalletEntryRow(entry: SellerWalletTransaction) {
+private fun WalletEntryRow(entry: SellerWalletTransaction, hidden: Boolean = false) {
     val positive = entry.amount.signum() >= 0
     Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface,
         tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth()) {
@@ -182,7 +193,7 @@ private fun WalletEntryRow(entry: SellerWalletTransaction) {
                 Text(listOfNotNull(entry.status, entry.date).joinToString(" · "), style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Text((if (positive) "+" else "−") + kes(entry.amount.abs()), color = if (positive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+            Text(if(hidden) "KES ••••••" else (if (positive) "+" else "−") + kes(entry.amount.abs()), color = if (positive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                 style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
         }
     }

@@ -24,7 +24,7 @@ data class FarmerProductResponse(val productId: String, val name: String, val de
     val lowStockThreshold: BigDecimal? = null, val minimumOrderQuantity: BigDecimal? = null,
     val categoryName: String? = null,
     val sellerId: String? = null, val reservedQuantity: BigDecimal? = null, val farmId: Long? = null,
-    val statusReason: String? = null)
+    val statusReason: String? = null, val inventoryInconsistent: Boolean = false)
 
 /** Presentation eligibility only. The server rechecks ownership, state and reservations. */
 enum class FarmerProductAction(val label: String, val targetStatus: String?, val successMessage: String) {

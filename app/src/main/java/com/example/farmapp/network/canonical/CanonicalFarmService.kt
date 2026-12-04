@@ -16,11 +16,12 @@ fun CanonicalProductImageDto.toAndroidImage(): ProductImageResponse {
     return ProductImageResponse(image.imageId, null, null, null, image.url, image.sortOrder ?: 0)
 }
 fun CanonicalProductDto.toAndroidProduct(): FarmerProductResponse {
-    val view = toFarmerProduct()
+    val view = toFarmerProduct(allowInventoryInconsistency = true)
     return FarmerProductResponse(view.productId, view.name, view.description, view.unit, view.unitPrice,
         view.availableQuantity, images.orEmpty().sortedBy { it.sortOrder ?: 0 }.map { it.toAndroidImage() },
         view.status.name, view.categoryId, minimumOrderQuantity = view.minimumOrderQuantity,
-        sellerId = view.sellerId, reservedQuantity = view.reservedQuantity, farmId = farmId, statusReason = statusReason)
+        sellerId = view.sellerId, reservedQuantity = view.reservedQuantity, farmId = farmId, statusReason = statusReason,
+        inventoryInconsistent = view.inventoryInconsistent)
 }
 fun canonicalWholeQuantity(value: BigDecimal): Int = try { canonicalStockQuantity(value) }
 catch (_: CanonicalContractException) { throw ProductFailure("Enter a whole-number quantity within the supported range. Fractional quantities cannot be rounded.", true) }
@@ -68,12 +69,16 @@ class CanonicalFarmService(private val api: CanonicalBackendApi, private val ses
         if (!current.isSuccessful) return Response.error(current.code(), current.errorBody() ?: throw IOException("Missing error response"))
         val dto = current.body()?.requireData() ?: throw IOException("Missing product")
         if (dto.sellerId != owner) throw ProductFailure("This crop belongs to another seller.", true)
+        val stock = dto.stockQty ?: throw IOException("Missing stock")
+        val reserved = dto.reservedQty ?: throw IOException("Missing reserved stock")
+        if (stock < 0 || reserved < 0) throw IOException("Invalid stock inventory")
+        if (reserved > stock) throw ProductFailure(
+            "This crop has inconsistent inventory: reserved stock exceeds total stock. Contact support before editing it.",
+            true, 409)
         val farmId = dto.farmId?.takeIf { it > 0 }
             ?: throw IOException("This crop is not linked to a verified farm. Contact support before editing it.")
         // UI edits sellable quantity. Preserve current reservations when writing total stock.
         val available = canonicalWholeQuantity(request.availableQuantity)
-        val reserved = dto.reservedQty ?: throw IOException("Missing reserved stock")
-        if (reserved < 0) throw IOException("Invalid reserved stock")
         val total = canonicalWholeQuantity(BigDecimal.valueOf(available.toLong()).add(BigDecimal.valueOf(reserved.toLong())))
         return api.update(numericId(id), CanonicalProductRequest(request.title, request.description, request.unit,
             request.unitPrice, total, canonicalWholeQuantity(request.minimumOrderQuantity ?: BigDecimal.ONE),

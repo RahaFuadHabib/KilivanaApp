@@ -180,6 +180,16 @@ class CanonicalContractTest {
         rejects<CanonicalContractException> { CanonicalProductImageDto(id = 1).toImageView() }
     }
 
+    @Test fun farmerProductReadCanFlagInconsistentReservationsWithoutMakingStockSellable() {
+        val view = product().copy(stockQty = 2, reservedQty = 3)
+            .toFarmerProduct(allowInventoryInconsistency = true)
+
+        assertEquals(BigDecimal("2"), view.stockQuantity)
+        assertEquals(BigDecimal("3"), view.reservedQuantity)
+        assertEquals(BigDecimal.ZERO, view.availableQuantity)
+        assertTrue(view.inventoryInconsistent)
+    }
+
     @Test fun offsetFreeTimestampsStayLocalAndNoRefreshDeadlineIsInvented() {
         assertNull(user().copy(createdAt = null).toAccount().createdAt)
         rejects<CanonicalContractException> { user().copy(createdAt = "2026-10-13T10:20:30Z").toAccount() }

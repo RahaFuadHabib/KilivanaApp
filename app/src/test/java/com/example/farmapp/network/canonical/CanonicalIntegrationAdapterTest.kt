@@ -83,6 +83,34 @@ class CanonicalIntegrationAdapterTest {
         assertEquals(BigDecimal("5"), result.body()!!.availableQuantity)
         assertEquals("PENDING_APPROVAL", result.body()!!.status)
     }
+    @Test fun inconsistentReservationsAreReportedAsUnavailableToFarmer() {
+        val view = product().copy(stockQty = 2, reservedQty = 3).toAndroidProduct()
+
+        assertEquals(BigDecimal.ZERO, view.availableQuantity)
+        assertTrue(view.inventoryInconsistent)
+    }
+    @Test fun inconsistentInventoryCannotBeOverwrittenByStockEdit() = runBlocking {
+        var updates = 0
+        val transport = api { method, _ ->
+            when (method) {
+                "product" -> Response.success(CanonicalApiResponse(true,
+                    data = product().copy(stockQty = 2, reservedQty = 3, farmId = 11)))
+                "update" -> { updates++; error("Inconsistent inventory must not be updated") }
+                else -> error("Unexpected endpoint")
+            }
+        }
+        val service = CanonicalFarmService(transport, store()) { error("No image download") }
+
+        try {
+            service.updateProduct("7", UpdateProductRequest("Tomatoes", "Fresh", "kg",
+                BigDecimal("100.25"), BigDecimal.ZERO, "1", null, BigDecimal.ONE))
+            fail("Expected inconsistent inventory rejection")
+        } catch (failure: ProductFailure) {
+            assertTrue(failure.message!!.contains("reserved stock exceeds total stock"))
+            assertTrue(failure.rejected)
+        }
+        assertEquals(0, updates)
+    }
     @Test fun unsupportedFractionAndOrderFeedNeverMakeRequests() = runBlocking {
         var calls = 0
         val service = CanonicalFarmService(api { _, _ -> calls++; error("No requests allowed") }, store()) { error("No downloads") }

@@ -44,7 +44,7 @@ internal fun marketplaceSeller(role: String): String = when (role) {
 }
 internal fun marketplaceProduct(dto: CanonicalProductDto, sellerType: String): CanonicalFarmerProduct? {
     check(dto.sellerType?.lowercase() == sellerType) { "Marketplace seller type did not match the requested catalogue." }
-    val value = dto.toFarmerProduct()
+    val value = dto.toFarmerProduct(allowInventoryInconsistency = true)
     return value.takeIf { it.status == CanonicalProductStatus.ACTIVE && it.availableQuantity.signum() > 0 }
 }
 

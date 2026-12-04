@@ -40,7 +40,8 @@ data class CanonicalImageView(
 )
 
 /**
- * Separate read model: stockQty is total stock; availableQuantity is stock minus reservations.
+ * Separate read model: stockQty is total stock; availableQuantity is stock minus reservations
+ * when inventory is consistent. Inconsistent inventory is flagged and treated as unavailable.
  * Do not feed this into the existing mutation flow without its separately approved stock adapter.
  */
 data class CanonicalFarmerProduct(
@@ -60,5 +61,6 @@ data class CanonicalFarmerProduct(
     val status: CanonicalProductStatus,
     val images: List<CanonicalImageView>,
     val createdAt: LocalDateTime?,
-    val updatedAt: LocalDateTime?
+    val updatedAt: LocalDateTime?,
+    val inventoryInconsistent: Boolean = false
 )

@@ -257,7 +257,7 @@ internal fun FarmerShell(
         }
     }
     LaunchedEffect(auth.userId) {
-        if (destination != FarmerDestination.HOME) refreshProducts()
+        refreshProducts()
         if (!repository.canonical) refreshOrders()
     }
     val publish: () -> Unit = {
@@ -585,8 +585,17 @@ internal fun FarmerAccount(auth: FarmerAccountDetails, errorMessage: String?, mo
     }
 }
 
-private fun productError(error: Exception): String = when (error) {
+internal fun productError(error: Exception): String = when (error) {
     is com.example.farmapp.repository.ProductFailure -> error.message ?: "Unable to publish crop."
-    is IllegalStateException -> "The previous creation result is unknown. Refresh My Crops to check your listing."
-    else -> "Unable to reach Kilivana. Check your connection and try again."
+    is com.example.farmapp.network.canonical.CanonicalResponseFailure ->
+        "The backend rejected the request${error.errorCode?.let { " ($it)" }.orEmpty()}. Check crop details and retry."
+    is com.example.farmapp.network.canonical.CanonicalContractException ->
+        "The backend returned invalid data: ${error.message ?: "the response could not be read"}."
+    is java.io.IOException ->
+        "Unable to connect to Kilivana. Check your internet connection and app backend configuration, then retry."
+    is IllegalStateException -> if (error.message?.startsWith("The previous creation result is unknown") == true)
+        "The previous creation result is unknown. Refresh My Crops to check your listing."
+    else "The backend returned an unexpected response. Refresh My Crops before retrying."
+    is IllegalArgumentException -> error.message ?: "Check the crop details and retry."
+    else -> "Publishing could not be completed. Refresh My Crops before retrying."
 }

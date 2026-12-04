@@ -74,10 +74,12 @@ fun CanonicalProductImageDto.toImageView(): CanonicalImageView {
 }
 
 /** Pure read projection; preserves price exactly and never converts money to floating point. */
-fun CanonicalProductDto.toFarmerProduct(): CanonicalFarmerProduct {
+fun CanonicalProductDto.toFarmerProduct(allowInventoryInconsistency: Boolean = false): CanonicalFarmerProduct {
     val stock = stockQty.quantity("stockQty")
     val reserved = reservedQty.quantity("reservedQty")
-    if (reserved > stock) throw CanonicalContractException("Reservations exceed stock")
+    val inventoryInconsistent = reserved > stock
+    if (inventoryInconsistent && !allowInventoryInconsistency)
+        throw CanonicalContractException("Reservations exceed stock")
     val priceValue = price ?: throw CanonicalContractException("Missing price")
     if (priceValue < BigDecimal("0.01")) throw CanonicalContractException("Invalid price")
     val minimum = minimumOrderQty.quantity("minimumOrderQty")
@@ -86,10 +88,11 @@ fun CanonicalProductDto.toFarmerProduct(): CanonicalFarmerProduct {
     return CanonicalFarmerProduct(
         id.id("product id"), sellerId.id("seller id"), canonicalSector(sellerType),
         categoryId.id("product category id"), name.required("product name"), description,
-        unit.required("unit"), priceValue, stock, reserved, stock.subtract(reserved),
+        unit.required("unit"), priceValue, stock, reserved,
+        if (inventoryInconsistent) BigDecimal.ZERO else stock.subtract(reserved),
         soldQty.quantity("soldQty"), minimum, canonicalProductStatus(status),
         imageValues.map { it.toImageView() }, createdAt.localTime("product createdAt"),
-        updatedAt.localTime("product updatedAt")
+        updatedAt.localTime("product updatedAt"), inventoryInconsistent
     )
 }
 

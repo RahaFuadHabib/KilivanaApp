@@ -321,6 +321,9 @@ internal fun FarmerScreen(
                                                 Text("Admin feedback: $reason", style = MaterialTheme.typography.bodySmall,
                                                     color = MaterialTheme.colorScheme.error)
                                             }
+                                        if (product.inventoryInconsistent)
+                                            Text("Inventory issue: reserved stock exceeds total stock. Treated as unavailable; contact support.",
+                                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                                         Text("${product.availableQuantity.toPlainString()} ${product.unit}")
                                         Text("KES ${product.unitPrice.toPlainString()} / ${product.unit}")
                                         onResumeExisting?.let { resume -> TextButton(onClick = { resume(product) }) { Text("Use this listing for pending draft") } }

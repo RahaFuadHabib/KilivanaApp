@@ -57,6 +57,11 @@ internal fun CropDetailScreen(product: FarmerProductResponse, modifier: Modifier
                 detail.imageUrl?.let { ProductImage(it, detail.name) }
                 Text(detail.name, style = MaterialTheme.typography.headlineMedium)
                 Text("Category: ${categories.name(product.categoryId, product.categoryName).ifBlank { if (product.categoryId == null) "Not assigned" else "Name unavailable" }}")
+                if (product.inventoryInconsistent)
+                    Surface(color = MaterialTheme.colorScheme.errorContainer, contentColor = MaterialTheme.colorScheme.onErrorContainer) {
+                        Text("Inventory issue: the backend reports more reserved units than total stock. This crop is treated as unavailable. Contact support before changing its stock.",
+                            Modifier.fillMaxWidth().padding(12.dp))
+                    }
                 Text(detail.quantity)
                 Text(detail.price)
                 Text(detail.description)
@@ -64,7 +69,7 @@ internal fun CropDetailScreen(product: FarmerProductResponse, modifier: Modifier
                 if (canonicalLifecycle) CropLifecycleActions(product, authenticatedUserId, authenticatedRole,
                     enabled = !busy && !refreshing && !lifecycleBlocked && !editing,
                     onAction = onLifecycle, onEdit = { editing = !editing }, onOrders = onOrders, orderCount = orderCount,
-                    editEnabled = !busy && !refreshing, ordersEnabled = !busy)
+                    editEnabled = !busy && !refreshing && !product.inventoryInconsistent, ordersEnabled = !busy)
                 else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                     TextButton(onClick = { editing = !editing }, enabled = !busy && !refreshing) { Icon(Icons.Default.Edit, "Edit crop"); Text("Edit") }
                     TextButton(onClick = onOrders, enabled = !busy) { Icon(Icons.Default.ShoppingBag, "View crop orders"); Text("Orders ${orderCount ?: "\u2014"}") }

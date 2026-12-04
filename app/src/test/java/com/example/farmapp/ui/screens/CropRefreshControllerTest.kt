@@ -6,7 +6,7 @@ import org.junit.Test
 import java.io.IOException
 
 class CropRefreshControllerTest {
-    @Test fun concurrentTriggersStartExactlyOneLoad() = runBlocking {
+    @Test fun concurrentTriggersQueueLatestLoad() = runBlocking {
         val controller = CropRefreshController()
         val response = CompletableDeferred<List<String>>()
         var calls = 0
@@ -16,13 +16,14 @@ class CropRefreshControllerTest {
         }
         assertTrue(controller.refreshing)
         repeat(3) {
-            controller.refresh({ calls++; listOf("duplicate") }, { visible = it }, { throw AssertionError(it) })
+            controller.refresh({ calls++; listOf("duplicate$it") }, { visible = it }, { throw AssertionError(it) })
         }
         assertEquals(1, calls)
         assertEquals(listOf("old"), visible)
         response.complete(listOf("latest"))
         first.join()
-        assertEquals(listOf("latest"), visible)
+        assertEquals(2, calls)
+        assertEquals(listOf("duplicate2"), visible)
         assertFalse(controller.refreshing)
     }
 
